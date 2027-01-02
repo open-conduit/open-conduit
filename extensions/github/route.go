@@ -79,10 +79,15 @@ func ParseRoute(data []byte) (RouteConfig, error) {
 }
 
 // authorSkip says why a route that names authors leaves what author opened
-// to the next route ("" when it names them, or names no one).
-func (c RouteConfig) authorSkip(what, author string) string {
-	if len(c.Authors) == 0 || namesLogin(c.Authors, author) {
+// to the next route ("" when it names them, or names no one). other is that
+// the author isn't the account the config named by that login.
+func (c RouteConfig) authorSkip(what, author string, other bool) string {
+	named := namesLogin(c.Authors, author)
+	if len(c.Authors) == 0 || named && !other {
 		return ""
+	}
+	if named {
+		return "the " + what + " is by " + author + ", " + notTheNamed
 	}
 	if author == "" {
 		author = "(unknown)"
@@ -416,7 +421,7 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 		if json.Unmarshal(e.Data.Data, &p) != nil {
 			return extension.Skip("the issue data is unreadable")
 		}
-		if reason := rc.authorSkip("issue", p.Author); reason != "" {
+		if reason := rc.authorSkip("issue", p.Author, p.OtherAccount); reason != "" {
 			return extension.Skip(reason)
 		}
 		by := askedBy(p.Author, p.AuthorType, p.ByConnection)
@@ -552,7 +557,7 @@ func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteD
 		return ownHistory("the agent's own comment", p.Agent.Work != "")
 	}
 	if !p.heard(e.Type, routeAuthors(in.Scope.Routes, *in.Work)) {
-		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: unheard(s, e.Type, p.Author)}
+		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: unheard(s, e.Type, p)}
 	}
 	return extension.RouteDecision{Match: true, Renew: e.Type == TypeCommentHuman && p.Standing == StandingAuthor,
 		// A bot is heard only because the operator named it, so no wait
@@ -562,9 +567,13 @@ func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteD
 
 // unheard says why a comment is not input, and the setting that would make
 // later ones so.
-func unheard(s Settings, typ, author string) string {
+func unheard(s Settings, typ string, p CommentPayload) string {
+	author := p.Author
 	if author == "" {
 		author = "(unknown)"
+	}
+	if p.Standing == StandingOther {
+		return "the comment is by " + author + ", " + notTheNamed + ". It starts no turn and ends no wait; it stays in the Work's history"
 	}
 	why := "admit.authors (" + strings.Join(s.Authors, ", ") + ") doesn't admit " + author
 	more := " to hear them, or \"*\" to hear anyone"
@@ -573,6 +582,9 @@ func unheard(s Settings, typ, author string) string {
 	}
 	return why + ", so the comment starts no turn and ends no wait; it stays in the Work's history. Add " + author + " to the entry's admit.commenters" + more
 }
+
+// notTheNamed is why a login the config names doesn't admit who has it.
+const notTheNamed = "which isn't the GitHub account that had the login when the config first named it; to accept this one, take the login out of the config, apply, and put it back"
 
 // ownHistory keeps what the Work itself did in its history without making it
 // input, so a person can see what came of the Work and its agent isn't told
@@ -626,7 +638,7 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 		if p.Draft && !rc.Drafts {
 			return extension.Skip("the PR is a draft; it is claimed once it is marked ready")
 		}
-		if reason := rc.authorSkip("PR", p.Author); reason != "" {
+		if reason := rc.authorSkip("PR", p.Author, p.OtherAccount); reason != "" {
 			return extension.Skip(reason)
 		}
 		author := p

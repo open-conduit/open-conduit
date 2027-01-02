@@ -14,6 +14,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -34,9 +35,27 @@ import (
 	"time"
 )
 
+// User is an account as GitHub's API shows one. ID is the login's own
+// (AccountID) unless set, for another account that has taken the login.
 type User struct {
+	ID    int64  `json:"id"`
 	Login string `json:"login"`
 	Type  string `json:"type"`
+}
+
+func (u User) MarshalJSON() ([]byte, error) {
+	type user User
+	if u.ID == 0 {
+		u.ID = AccountID(u.Login)
+	}
+	return json.Marshal(user(u))
+}
+
+// AccountID is the ID of the account with login, in any letter case, until
+// SetAccount gives the login to another.
+func AccountID(login string) int64 {
+	sum := sha256.Sum256([]byte(strings.ToLower(login)))
+	return int64(binary.BigEndian.Uint32(sum[:4])) + 1
 }
 
 type Issue struct {
@@ -554,6 +573,7 @@ type Server struct {
 	tokens                           map[string]bool
 	apps                             map[string]*rsa.PublicKey
 	identities                       map[string]User   // writer by token or App ID
+	accounts                         map[string]int64  // account ID by lower-case login (SetAccount)
 	installs                         map[string]string // installation token → app id
 	scopes                           map[string]TokenScope
 	writes                           []Write
@@ -773,7 +793,7 @@ type limit struct {
 func New(repo string, tokens ...string) *Server {
 	s := &Server{Repo: repo, now: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC), nextID: 1000, issues: map[int]*Issue{}, pulls: map[int]*Pull{},
 		events: map[int][]IssueEvent{}, checks: map[string][]CheckRun{}, superseded: map[string][]CheckRun{}, statuses: map[string][]Status{}, tokens: map[string]bool{},
-		apps: map[string]*rsa.PublicKey{}, identities: map[string]User{}, installs: map[string]string{}, minted: map[string]time.Time{}, scopes: map[string]TokenScope{}, failNext: map[string]int{}, answers: map[string]int{}, loseNext: map[string]int{}, tokenTTL: time.Hour,
+		apps: map[string]*rsa.PublicKey{}, identities: map[string]User{}, accounts: map[string]int64{}, installs: map[string]string{}, minted: map[string]time.Time{}, scopes: map[string]TokenScope{}, failNext: map[string]int{}, answers: map[string]int{}, loseNext: map[string]int{}, tokenTTL: time.Hour,
 		commits: map[string]time.Time{}, contents: map[string][]byte{}, branches: map[string]bool{}, onBranch: map[string]map[string]bool{}, files: map[string]string{}, fileData: map[string][]byte{},
 		protection: map[string][]string{}, rulesets: map[string][]string{}, resolved: map[int64]string{}, threadPage: 100}
 	for _, t := range tokens {
@@ -810,6 +830,13 @@ func AppBot(id string) (slug, login string, userID int64) {
 	n, _ := strconv.ParseInt(id, 10, 64)
 	slug = "app-" + id
 	return slug, slug + "[bot]", 9000000 + n
+}
+
+// SetAccount gives login to the account with id, or with 0 to none.
+func (s *Server) SetAccount(login string, id int64) {
+	s.mu.Lock()
+	s.accounts[strings.ToLower(login)] = id
+	s.mu.Unlock()
 }
 
 // SetIdentity sets who a token, or an App's installation tokens (by App
@@ -2659,7 +2686,15 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 				return http.StatusOK, map[string]any{"login": bot, "id": uid, "type": "Bot"}
 			}
 		}
-		return 0, nil
+		id, set := s.accounts[strings.ToLower(login)]
+		if set && id == 0 {
+			return 0, nil
+		}
+		typ := "User"
+		if strings.HasSuffix(login, "[bot]") {
+			typ = "Bot"
+		}
+		return http.StatusOK, User{ID: id, Login: login, Type: typ}
 	}
 	if m := reInstall.FindStringSubmatch(r.URL.Path); m != nil {
 		if !strings.EqualFold(m[1], s.Repo) && !s.installedOn[strings.ToLower(m[1])] {

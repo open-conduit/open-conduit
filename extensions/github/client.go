@@ -798,6 +798,7 @@ func all[T any](ctx context.Context, c *Client, repo, path string) ([]T, error) 
 // ---- API shapes -----------------------------------------------------------
 
 type rawUser struct {
+	ID    int64  `json:"id"`
 	Login string `json:"login"`
 	Type  string `json:"type"`
 }

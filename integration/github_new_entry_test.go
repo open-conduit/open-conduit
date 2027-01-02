@@ -211,8 +211,14 @@ func (p *githubProcess) configure(repos ...string) {
 // pass runs the projection task once.
 func (p *githubProcess) pass() {
 	p.e.t.Helper()
+	p.run("projection")
+}
+
+// run runs one of its tasks once.
+func (p *githubProcess) run(name string) {
+	p.e.t.Helper()
 	for _, task := range p.x.Tasks() {
-		if task.Name == "projection" {
+		if task.Name == name {
 			if _, err := task.Plan(context.Background()); err != nil {
 				p.e.t.Fatal(err)
 			}

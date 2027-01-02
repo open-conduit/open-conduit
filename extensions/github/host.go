@@ -833,8 +833,8 @@ func (x *Extension) webhookSecret(e *entry) func(context.Context) (string, error
 }
 
 // Tasks: one bounded projection pass per entry every few seconds, the
-// managed webhooks pointed at the public URL, and the git tokens of ended
-// executions revoked.
+// managed webhooks pointed at the public URL, the git tokens of ended
+// executions revoked, and the accounts of the logins the config names looked up.
 func (x *Extension) Tasks() []inproc.Task {
 	if x.own == nil {
 		return nil
@@ -844,6 +844,7 @@ func (x *Extension) Tasks() []inproc.Task {
 		{Name: "webhooks", Pace: time.Second, Plan: x.planHooks},
 		{Name: "git_credentials", Pace: gitTokenPace, Plan: x.planGitTokens},
 		{Name: "hand_backs", Pace: projectionPace, Plan: x.planHandBacks},
+		{Name: "named_logins", Pace: projectionPace, Plan: x.planNames},
 	}
 }
 

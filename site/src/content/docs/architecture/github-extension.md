@@ -33,7 +33,7 @@ All of `admit` does so everywhere: it applies to what is observed after the chan
 
 | Field | Meaning |
 | --- | --- |
-| `admit` | Who may start Work, and whose comments it hears. `authors[]` lists GitHub author associations (`OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR` and so on), or `"*"` for anyone. The default is `OWNER`, `MEMBER` and `COLLABORATOR`, and an empty list is refused. `forks` (default false) lets a `pull_requests` route claim PRs from forks, and any fork's PR join the issue it names. `commenters[]` (default none) lists logins, bots included, whose comments are heard too, or `"*"` for anyone's ([who is heard](#who-is-heard)). |
+| `admit` | Who may start Work, and whose comments it hears. `authors[]` lists GitHub author associations (`OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR` and so on), or `"*"` for anyone. The default is `OWNER`, `MEMBER` and `COLLABORATOR`, and an empty list is refused. `forks` (default false) lets a `pull_requests` route claim PRs from forks, and any fork's PR join the issue it names. `commenters[]` (default none) lists logins, bots included, whose comments are heard too, or `"*"` for anyone's ([who is heard](#who-is-heard)). A login means [the account that had it](#named-logins). |
 | `track_pull_requests` | Default false. Also observes every PR under a key of its own, for [pull request Work](#pull-request-work). |
 | `acknowledge_issues` | Default false. Also observes each new issue's opening under a key of its own, for [acknowledgement Work](#acknowledgement-work). Needs `track_issues`. |
 
@@ -55,7 +55,7 @@ A few listed fields need more than a line:
 | --- | --- |
 | `claim` | `issues` (the default), `pull_requests` or `acknowledgements`. |
 | `drafts` | With `pull_requests`, `true` claims draft PRs too. |
-| `authors` | With `issues` or `pull_requests`, claims only what these logins opened, such as `dependabot[bot]`. Anyone else's falls through to the next route. The first route that admits an author takes what they open, so to give someone `admit` already admits a route of their own, put it before the one without `authors`. Naming a login admits it in place of `admit.authors`; the labels and `admit.forks` still hold. An issue claimed by hand or held by `github-hold` goes to a route without `authors`. |
+| `authors` | With `issues` or `pull_requests`, claims only what these logins opened, such as `dependabot[bot]`. Anyone else's falls through to the next route. The first route that admits an author takes what they open, so to give someone `admit` already admits a route of their own, put it before the one without `authors`. Naming a login admits [the account that had it](#named-logins) in place of `admit.authors`; the labels and `admit.forks` still hold. An issue claimed by hand or held by `github-hold` goes to a route without `authors`. |
 
 ### A brokered App
 
@@ -297,6 +297,19 @@ The new Work succeeds the old one under a key of its own, `issue/N/claim/2`, the
 Conditions the issue was waiting for before the claim don't count for it.
 A reopened issue is claimed in its current generation, and Work left from an earlier one must end first.
 An issue whose Work ended in another scope, before its entry moved or because it did, is refused: that scope keeps its news until it is reopened.
+
+### Named logins
+
+A login in `admit.commenters` or a route's `authors` names the account that has it when the entry first sees it there.
+The entry looks the account up and keeps its ID, and from then on the login admits that account alone.
+
+- **When another account has the login**, or none had it to begin with, it admits nobody.
+  The route trace says so, and the `github` check names the login (`login_moved`), which it looks up again about hourly.
+- **To accept the new account**, take the login out of the config everywhere the entry's scope names it, apply, and put it back.
+  Disabling the scope doesn't forget the account.
+- **While GitHub can't be asked**, a login not yet looked up admits whoever has it, and the lookup is tried again.
+- **`Copilot` is never tied to an account.**
+  GitHub shows that login for two bots of its own and looks up neither by it.
 
 ### Pull request Work
 

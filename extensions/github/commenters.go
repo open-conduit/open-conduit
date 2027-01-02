@@ -36,7 +36,14 @@ const (
 	// them (CommentPayload.heard). So only a route may make their comment
 	// input (domain.Event.RouteOnly).
 	StandingNone Standing = "none"
+	// StandingOther is anyone else whose login the config names for another
+	// account (namedAccounts.other). They are heard nowhere.
+	StandingOther Standing = "other_account"
 )
+
+// admitted reports whether the entry itself hears the author. One whose
+// standing wasn't recorded is taken to be.
+func (at Standing) admitted() bool { return at != StandingNone && at != StandingOther }
 
 // heard reports whether the comment, of type typ, is news for an agent on
 // Work whose route names the logins named. A comment accepted before its
@@ -46,6 +53,8 @@ func (p CommentPayload) heard(typ string, named []string) bool {
 	switch p.Standing {
 	case "":
 		return typ != TypeCommentBot
+	case StandingOther:
+		return false
 	case StandingNone:
 		// Most bots' comments are another tool's output (a coverage
 		// report, a deploy's progress), so one without an agent's mark is
@@ -110,9 +119,22 @@ func (at standing) authors(s Settings, login string) bool {
 	return s.authorRefusal("comment", login, at.association, at.permission, false) == ""
 }
 
-// hearsLogin reports whether admit.commenters lets login in.
-func (s Settings) hearsLogin(login string) bool {
-	return slices.Contains(s.Commenters, AnyAuthor) || namesLogin(s.Commenters, login)
+// namesCommenter reports whether admit.commenters names user, as the account it named.
+func (n *normalizer) namesCommenter(user rawUser) bool {
+	return namesLogin(n.s.Commenters, user.Login) && !n.names.other(user)
+}
+
+// hears reports whether admit.commenters lets user, who isn't a bot, in.
+func (n *normalizer) hears(user rawUser) bool {
+	return slices.Contains(n.s.Commenters, AnyAuthor) || n.namesCommenter(user)
+}
+
+// unheard is the Standing of a user the entry doesn't hear.
+func (n *normalizer) unheard(user rawUser) Standing {
+	if n.names.other(user) {
+		return StandingOther
+	}
+	return StandingNone
 }
 
 // currentSettings is the settings the config stored for s's scope has now for
@@ -272,7 +294,7 @@ func (n *normalizer) standing(ctx context.Context, user rawUser, said, pushed st
 // from, read from GitHub now. It fails when only a read that can't be made
 // for now could say. said and pushed are as for standing.
 func (n *normalizer) admits(ctx context.Context, user rawUser, said, pushed string) (bool, error) {
-	if n.s.hearsLogin(user.Login) {
+	if n.hears(user) {
 		return true, nil
 	}
 	if association, _ := n.association(ctx, user, said, pushed); (standing{association: association}).authors(n.s, user.Login) {
@@ -289,10 +311,10 @@ func (n *normalizer) admits(ctx context.Context, user rawUser, said, pushed stri
 func (n *normalizer) commentStanding(ctx context.Context, typ string, c rawComment) (Standing, error) {
 	user := c.User
 	if typ == TypeCommentBot {
-		if namesLogin(n.s.Commenters, user.Login) {
+		if n.namesCommenter(user) {
 			return StandingCommenter, nil
 		}
-		return StandingNone, nil
+		return n.unheard(user), nil
 	}
 	if typ == TypeCommentHuman {
 		if association, _ := n.association(ctx, user, c.Association, c.pushed); (standing{association: association}).authors(n.s, user.Login) {
@@ -309,10 +331,10 @@ func (n *normalizer) commentStanding(ctx context.Context, typ string, c rawComme
 		return StandingAuthor, nil
 	case at.connection:
 		return StandingConnection, nil
-	case n.s.hearsLogin(user.Login):
+	case n.hears(user):
 		return StandingCommenter, nil
 	}
-	return StandingNone, nil
+	return n.unheard(user), nil
 }
 
 // acceptedStanding is the Standing a comment already accepted carries: false
@@ -333,7 +355,7 @@ func (n *normalizer) acceptedStanding(ctx context.Context, kind string, as func(
 	var deliveries []string
 	of := map[string]Standing{}
 	for _, edited := range forms {
-		for _, at := range []Standing{"", StandingAuthor, StandingConnection, StandingCommenter, StandingNone} {
+		for _, at := range []Standing{"", StandingAuthor, StandingConnection, StandingCommenter, StandingNone, StandingOther} {
 			o, err := as(at, edited)
 			if err != nil {
 				return "", false, err
