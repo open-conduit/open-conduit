@@ -8,7 +8,7 @@ import "github.com/open-conduit/open-conduit/protocol"
 func EntryFields(k AuthorKinds) []protocol.FieldDecl {
 	return []protocol.FieldDecl{
 		{Name: "namespace", Help: "stable source identity and correlation-key source", Required: true},
-		{Name: "scope", Help: "the containing scope's id", Required: true},
+		{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 		{Name: "labels", Help: "claimed, help, review, done, skip[], require[] (defaults agent-in-progress, agent-needs-help, ready-for-review, might-be-done; skip backlog, human, milestone)"},
 		admitField(k),
 		{Name: "transitions", Help: "workflow status per state: claimed, building, review, help, done, finished (missing leaves it alone)"},

@@ -202,7 +202,7 @@ func Build(o Options) *sdk.Extension {
 		return []protocol.Source{{Namespace: entryNamespace(e), ScopeID: e.ScopeID}}, nil
 	})
 	ext.Manifest.Provides.Extensions[0].Fields = []protocol.FieldDecl{
-		{Name: "scope", Help: "the scope the entry is in", Required: true},
+		{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 		{Name: "webhook_secret", Help: "names a selected scope secret, any long random value, that the token in the entry's URL is derived from; rotating it revokes the URL", Required: true},
 	}
 	ext.Route(Name, Route{}, sdk.RouteConfig())

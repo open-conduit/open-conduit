@@ -108,7 +108,7 @@ func (*Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateExtension, Type: Type, Ingress: true, Validate: ValidateExtension, Sources: entrySources, Describe: describeJobs, Fields: []protocol.FieldDecl{
 			{Name: "namespace", Help: "stable source identity and correlation-key source", Required: true},
-			{Name: "scope", Help: "the containing scope's id", Required: true},
+			{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 			{Name: "webhook_secret", Help: "names a selected scope secret that verifies webhook triggers"},
 			{Name: "jobs", Help: "name, prompt (what an agent is told to do), every_minutes | at | cron, time_zone, on {events, branches, paths, webhook}", Required: true},
 		}},

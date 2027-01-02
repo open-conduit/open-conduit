@@ -17,7 +17,7 @@ func connectionFields() []protocol.FieldDecl {
 func entryFields() []protocol.FieldDecl {
 	return []protocol.FieldDecl{
 		{Name: "namespace", Help: "stable source identity and correlation-key source", Required: true},
-		{Name: "scope", Help: "the containing scope's id", Required: true},
+		{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 		{Name: "repo", Help: "workspace/slug", Required: true},
 		{Name: "tracker", Help: "{namespace, keys}: the tracker entry and its key prefixes"},
 		{Name: "admit", Help: `{"authors": ["member", …], "forks": true}: whose comments an issue's agent hears and whose pull requests join the issue, of member (anyone in the repository's workspace), external, app, or "*" for anyone; member is required. forks also lets their pull requests from a fork join (default false)`, Default: KindMember},

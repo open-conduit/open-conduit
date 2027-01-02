@@ -843,7 +843,8 @@ Validation rules:
 - a non-re-derivable family states its loss, and a re-derivable one cannot;
 - an ingress type declares families, and webhooks need an ingress type;
 - `ingress_scope` is absent or `in_effect`, and only on an ingress type.
-  Absent, an entry's config names the scope it takes ingress into (`scope`), which config check holds to the containing scope, so an inherited entry is overridden or disabled rather than ingesting one upstream twice (`ingress_target_mismatch`).
+  Absent, an entry takes ingress into the scope it is in, and its descendants don't inherit it, so one upstream isn't ingested twice.
+  The package gets that scope's ID in the entry's config as `scope`: the host adds it where the operator leaves it out, and refuses any other (`ingress_target_mismatch`).
   `in_effect` makes the entry's sources its own in each scope it is in effect in, as configure lists it there, for a type whose sources carry only what that scope asked for; its config names no scope;
 - `sources` is only on an ingress type.
   It says `validate` answers which sources an entry declares ([what `validate` answers](#what-validate-answers));

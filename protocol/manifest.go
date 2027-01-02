@@ -399,10 +399,10 @@ type ExtensionDecl struct {
 	Type    string `json:"type"`
 	Ingress bool   `json:"ingress,omitempty"`
 	// IngressScope says which scope an ingress type's entry takes ingress
-	// into. Absent (IngressScopeConfig), its config names it (scope),
-	// which config check holds to the containing scope, so an inherited
-	// entry is overridden or disabled rather than ingesting one upstream
-	// twice. IngressScopeInEffect makes the entry's sources its own in
+	// into. Absent (IngressScopeConfig), it is the one the entry is in,
+	// whose ID its config has (scope: the host adds it when the operator
+	// left it out), and no descendant inherits the entry, so one upstream
+	// isn't ingested twice. IngressScopeInEffect makes the entry's sources its own in
 	// each scope it is in effect in, as configure lists it there, for a
 	// type whose sources carry only what that scope asked for (the MCP
 	// bridge's event subscriptions); its config names no scope.

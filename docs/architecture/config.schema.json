@@ -1112,7 +1112,7 @@
         "parent": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]{0,62}$",
-          "description": "Parent scope; a child inherits its bindings, routes, extensions and authorization, and can only narrow them."
+          "description": "Parent scope; a child inherits its bindings, routes, extensions and authorization, and can only narrow them. An entry that brings a source's events in (a GitHub repository, a Slack workspace, a schedule) stays with the parent."
         },
         "enabled": {
           "type": "boolean",

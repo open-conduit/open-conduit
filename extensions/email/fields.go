@@ -18,7 +18,7 @@ func connectionFields() []protocol.FieldDecl {
 func entryFields() []protocol.FieldDecl {
 	return []protocol.FieldDecl{
 		{Name: "namespace", Help: "stable source identity and correlation-key source", Required: true},
-		{Name: "scope", Help: "the containing scope's id", Required: true},
+		{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 		{Name: "addresses", Help: "every address the entry answers for: the mailbox's own first, then its aliases and any address forwarded to it. Mail to any other address in the mailbox is ignored", Required: true},
 		{Name: "admit", Help: `{"authors": ["ana@example.com", "example.com"]}: whose messages start conversations and are heard in them, by address or by domain ("*" is anyone), once DKIM or SPF ties the message to the From address's domain. "lists": true also hears mail through a mailing list or group; "automatic": true, mail a system sent (an invoice, an alert), which is never answered`, Required: true},
 		{Name: "authentication_results", Help: "the mail server whose SPF and DKIM verdicts to trust: the first word of the Authentication-Results header it adds, such as mx.google.com. Without it, only a DKIM signature the daemon checks itself counts"},

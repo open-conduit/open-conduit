@@ -17,7 +17,7 @@ func connectionFields() []protocol.FieldDecl {
 func entryFields() []protocol.FieldDecl {
 	return []protocol.FieldDecl{
 		{Name: "namespace", Help: "stable source identity and correlation-key source", Required: true},
-		{Name: "scope", Help: "the containing scope's id", Required: true},
+		{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 		{Name: "team", Required: true},
 		{Name: "channels", Help: "1-100 channel IDs to observe; none needs direct_messages"},
 		{Name: "admit", Help: `{"authors": ["member", "external"]}: whose messages start conversations and are heard in them. member is anyone of the workspace the entry is installed in, and is required; external is someone of another workspace, in a shared channel or a direct message; "*" is everyone`, Default: "member"},

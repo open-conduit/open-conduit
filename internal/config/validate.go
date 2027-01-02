@@ -139,9 +139,9 @@ type Registry struct {
 	ResourceSettings map[string]func(json.RawMessage) []extension.Setting
 }
 
-// ExtensionType Ingress entries must target their containing scope (an
-// ingress type whose manifest declares ingress_scope in_effect isn't held
-// to it: it names no scope).
+// ExtensionType Ingress entries target their containing scope, and no
+// descendant inherits them (an ingress type whose manifest declares
+// ingress_scope in_effect isn't marked: its entries are each scope's own).
 type ExtensionType struct {
 	Ingress  bool
 	Validate func(config json.RawMessage, secretNames []string) error
@@ -510,6 +510,7 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 			}
 		}
 	}
+	v.containEntries()
 	v.declareEntryOperations()
 	for _, s := range doc.Scopes {
 		v.resolve(s.ID)
@@ -539,6 +540,45 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 	s := v.snapshot()
 	reg.Policy.clamp(s)
 	return s, nil
+}
+
+// containEntries gives each ingress entry that names no scope in its config the
+// one it is in, the only one it may name, so what its extension checks, and
+// what is stored, always has it.
+func (v *validator) containEntries() {
+	for i := range v.doc.Scopes {
+		sc := &v.doc.Scopes[i]
+		for j := range sc.Extensions {
+			x := &sc.Extensions[j]
+			if x.Disabled || !v.reg.Extensions[x.Type].Ingress {
+				continue
+			}
+			var c map[string]json.RawMessage
+			if json.Unmarshal(x.Config, &c) != nil || c == nil {
+				continue
+			}
+			if _, ok := c["scope"]; ok {
+				continue
+			}
+			c["scope"], _ = json.Marshal(sc.ID)
+			x.Config = canonical(c)
+		}
+	}
+}
+
+// inheritable are a parent's extension entries as its child takes them. An
+// ingress entry brings its source's events to the scope it is in, and would
+// bring them twice if a child had it too, so it stays with its scope. A child
+// can still name it, to disable it or to put its own in its place.
+func (v *validator) inheritable(entries slots[Extension]) slots[Extension] {
+	out := entries.clone()
+	for name, s := range out.byName {
+		if v.reg.Extensions[s.value.Type].Ingress {
+			s.disabled = true
+			out.byName[name] = s
+		}
+	}
+	return out
 }
 
 // resolve returns nil for cyclic scopes or descendants of a cycle.
@@ -574,7 +614,7 @@ func (v *validator) resolve(id string) *effective {
 	}
 	if parent != nil {
 		e = &effective{parent.enabled, parent.concurrency, parent.finishing, parent.admission, parent.finishFirst, parent.auth, parent.isolationScope, maps.Clone(parent.refs),
-			parent.bindings.clone(), parent.routes.clone(), parent.extensions.clone(), nil, nil}
+			parent.bindings.clone(), parent.routes.clone(), v.inheritable(parent.extensions), nil, nil}
 	}
 	e.enabled = e.enabled && sc.Enabled
 	e.finishFirst = e.finishFirst || sc.FinishFirst
@@ -871,12 +911,12 @@ func (v *validator) check(i int, scopeID string, e *effective) {
 		if !secrets(x.SecretNames) {
 			v.fail(p+"/secret_names", "unknown_secret", "selected secret name has no effective reference in this scope")
 		}
-		if registered && t.Ingress {
+		if own && registered && t.Ingress {
 			var target struct {
 				Scope string `json:"scope"`
 			}
 			if json.Unmarshal(x.Config, &target) != nil || target.Scope != scopeID {
-				v.fail(p+"/config/scope", "ingress_target_mismatch", "ingress target scope must be the containing scope; override or disable the inherited entry")
+				v.fail(p+"/config/scope", "ingress_target_mismatch", "an entry that brings events in brings them to the scope it is in: name that scope, or leave scope out")
 			}
 		}
 	}

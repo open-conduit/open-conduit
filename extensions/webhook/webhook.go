@@ -346,7 +346,7 @@ func Build(o Options) *sdk.Extension {
 	})
 	ext.Manifest.Title = "Webhook"
 	ext.Manifest.Provides.Extensions[0].Fields = []protocol.FieldDecl{
-		{Name: "scope", Help: "the scope the entry is in", Required: true},
+		{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 		{Name: "webhook_secret", Help: "names a selected scope secret the hooks' URL tokens are derived from; rotating it revokes every hook's URL", Required: true},
 		{Name: "hooks", Help: `[{"name": "tickets", "delivery_key": "header:Idempotency-Key", "correlation_key": "body:/ticket/id", "fan_out": ["triage"], "version": 0, "signature": {"secret": "gh", "header": "X-Hub-Signature-256", "prefix": "sha256="}}]: each hook, its delivery identity and thread, its targets, a version signed into its URL, and a sender signature to check as well`, Required: true},
 	}
