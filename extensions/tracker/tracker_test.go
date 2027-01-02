@@ -242,7 +242,7 @@ func TestGenerationAndKeys(t *testing.T) {
 
 func TestConfigAndRouteValidation(t *testing.T) {
 	for _, bad := range []string{`{"match":{"Bad Name":["x"]}}`, `{"match":{"team":[]}}`, `{"match":{"team":[" "]}}`, `{"other":1}`} {
-		if ValidateRoute(json.RawMessage(bad)) == nil {
+		if (Kind{Type: "linear", Attributes: Attributes{Own: []string{"team"}}}).ValidateRoute(json.RawMessage(bad)) == nil {
 			t.Errorf("route %s accepted", bad)
 		}
 	}

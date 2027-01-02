@@ -21,9 +21,13 @@ func EntryFields(k AuthorKinds) []protocol.FieldDecl {
 	}
 }
 
-// RouteFields are the route config fields of every tracker kind.
-func RouteFields() []protocol.FieldDecl {
+// RouteFields are the route config fields of a tracker whose issues have a.
+func RouteFields(a Attributes) []protocol.FieldDecl {
+	takes := a.Names()
+	if a.Field != nil {
+		takes += " and what the entry's fields lists"
+	}
 	return []protocol.FieldDecl{
-		{Name: "match", Help: "attribute -> values the route claims (labels, status, title, team, project, priority, assignee, components, custom fields); one entry per scope for multi-scope routing"},
+		{Name: "match", Help: "attribute -> values the route claims (" + takes + "); one entry per scope for multi-scope routing"},
 	}
 }

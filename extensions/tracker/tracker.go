@@ -57,8 +57,8 @@ type Issue struct {
 	Status    string
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	// Attrs are the properties routes can match on (team, project, priority,
-	// assignee, components, custom fields), lowercased names.
+	// Attrs are the properties routes can match on (Kind.Attributes), by
+	// lower-case name.
 	Attrs map[string][]string
 }
 

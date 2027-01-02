@@ -65,7 +65,14 @@ To work other people's issues too, name their kinds in the entry's `admit`, for 
 
 To start one that wasn't, or start one again after its work ended, claim it by hand: `open-conduit claim ENG-12`. That skips the checks on its labels, its status and who wrote it, so read an outsider's issue before you claim it.
 
-To split a team's or project's issues between scopes, give each scope's route a `match` on labels, status, title, team, project, priority, assignee, components or Jira custom fields (`fields` on the entry names the custom fields routes can match). Keep the matches from overlapping.
+To split a team's or project's issues between scopes, give each scope's route a `match`, for example `{"match": {"team": ["ENG"], "priority": ["High", "Urgent"]}}`. Every attribute it names must have one of its values. Keep the matches from overlapping. Besides `labels`, `status` and `title`, a match takes:
+
+| Service | Attributes |
+| --- | --- |
+| Linear | `team`, `project`, `priority`, `assignee`, `creator`, `statetype`, `cycle`, `estimate`, `parent` |
+| Jira | `project`, `issuetype`, `priority`, `assignee`, `components`, `fixversions`, `parent`, and any field the entry's `fields` lists by its ID, such as `customfield_10010` |
+
+Any other name is refused. `config check` warns when a match needs a field, a team or a project that no entry of the scope reads.
 
 ### Whose pull requests and review comments count
 
