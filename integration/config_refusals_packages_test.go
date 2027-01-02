@@ -209,6 +209,15 @@ func TestPackageConfigRefusalsSayWhy(t *testing.T) {
 			{with(gh, `"manage_webhook":true`), "/webhook_secret", "manage_webhook needs webhook_secret"},
 			{with(gh, `"webhook_secret":"other"`), "/webhook_secret", "must name a selected secret"},
 		}},
+		{"github access", place{list: "scopes/0/bindings", at: "access/github", item: func(c json.RawMessage) map[string]any {
+			b := executorBinding("shell")(json.RawMessage(`{"command":"true"}`))
+			b["access"] = map[string]any{"github": c}
+			return b
+		}}, `{"repos":[{"repo":"acme/app","operations":["github.git.read"]}]}`, []refusal{
+			{`{"repositories":[]}`, "/repositories", "allowed fields are repos"},
+			{`{"repos":[{"repo":"app","operations":["github.git.read"]}]}`, "/repos/0/repo", "as owner/name, such as acme/shared"},
+			{`{"repos":[{"repo":"acme/app","operations":["github.git.reads"]}]}`, "/repos/0/operations/0", "names of the GitHub extension's operations"},
+		}},
 		{"github route", routeOf("github"), `{}`, []refusal{
 			{`{"nonsense":1}`, "/nonsense", "allowed fields are claim, drafts, authors"},
 			{`{"claim":"nonsense"}`, "/claim", "must be issues, pull_requests or acknowledgements"},

@@ -477,6 +477,10 @@ type Binding struct {
 	Resource  *Resource
 	// Resources are what its runs may have made besides, each under a name.
 	Resources []ResourceGrant
+	// Access is, by extension name, what the binding's runs may use of what
+	// that extension reaches, in place of what the scope gives every binding
+	// (extension.Authority.Access). Only the extension reads it.
+	Access map[string]json.RawMessage
 	// Sandbox runs the binding's executor in a process sandbox (B09).
 	Sandbox *Sandbox
 	// Container runs the binding's executor in a container. It can't be
@@ -1308,7 +1312,7 @@ func (c *checker) binding(n *node, path string) BindingEntry {
 		return BindingEntry{Binding: Binding{Name: name}, Disabled: true}
 	}
 	var b Binding
-	optional := []string{"requires", "operations", "secret_names", "config", "connection", "resource", "resources", "sandbox", "container", "timeout_seconds", "grants", "work_kinds"}
+	optional := []string{"requires", "operations", "secret_names", "config", "connection", "access", "resource", "resources", "sandbox", "container", "timeout_seconds", "grants", "work_kinds"}
 	if !c.fragment {
 		// A folder's bindings pass no daemon variables: like its scopes'
 		// secret references, pass_env stays in the config file, so a
@@ -1322,6 +1326,12 @@ func (c *checker) binding(n *node, path string) BindingEntry {
 	b.Executor, _ = c.str(n.field("executor"), path+"/executor", idPattern)
 	if conn := n.field("connection"); conn != nil {
 		b.Connection, _ = c.str(conn, path+"/connection", idPattern)
+	}
+	if a := n.field("access"); a != nil && c.typed(a, path+"/access", kObject, "object") {
+		b.Access = map[string]json.RawMessage{}
+		for _, name := range a.keys {
+			b.Access[name] = c.opaque(a.obj[name], ptr(path+"/access", name))
+		}
 	}
 	if r := n.field("requires"); r != nil && c.object(r, path+"/requires", nil, "interrupt", "inject", "resume", "workspace", "toolbelt") {
 		p := path + "/requires"
@@ -1762,6 +1772,9 @@ func (b BindingEntry) normalized() any {
 		"operations": b.Operations, "secret_names": b.SecretNames, "config": b.Config}
 	if b.Connection != "" {
 		m["connection"] = b.Connection
+	}
+	if len(b.Access) > 0 {
+		m["access"] = b.Access
 	}
 	if b.Resource != nil {
 		m["resource"] = b.Resource

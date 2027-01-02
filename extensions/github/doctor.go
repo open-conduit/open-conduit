@@ -159,7 +159,8 @@ type gitWorkspace struct {
 //
 // A binding that is to read and not push (readsOnly) is listed whatever its
 // connection's git is, with a warning where its git couldn't be held to that
-// (readOnlyGit).
+// (readOnlyGit). So is one with access.github whose git the host signs in and
+// couldn't hold to what that lists.
 func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: "git_bot", Status: inproc.CheckOK, Code: "ok"}
 	n := 0
@@ -178,6 +179,17 @@ func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResu
 				check.Items = append(check.Items, scope.ID+"/"+b.Name+": "+item)
 				continue
 			}
+			if b.Access != nil && signsGitIn(b.Operations) {
+				if _, why := gitSignsInAs(cfg, scope, b); why != "" {
+					n++
+					check.Status = inproc.CheckWarn
+					if check.Code != "not_read_only" {
+						check.Code = "access_not_held"
+					}
+					check.Items = append(check.Items, fmt.Sprintf("%s/%s: has access.github, but its runs don't start: %s", scope.ID, b.Name, why))
+					continue
+				}
+			}
 			if !bot || b.Resource == nil || b.Resource.Provider != "git" {
 				continue
 			}
@@ -193,7 +205,7 @@ func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResu
 			if !slices.Contains(b.Operations, OpGitCredential) {
 				// Every push fails: git's only helper is refused.
 				check.Status = inproc.CheckWarn
-				if check.Code != "not_read_only" {
+				if check.Code != "not_read_only" && check.Code != "access_not_held" {
 					check.Code = "git_credential_not_granted"
 				}
 				check.Items = append(check.Items, fmt.Sprintf("%s: not granted %s, so every push is refused; add it to the binding's operations and the scope's authorization.operations", name, OpGitCredential))
@@ -233,21 +245,17 @@ func pushRemote(ctx context.Context, cfg protocol.CheckConfig, res gitWorkspace)
 	return strings.TrimSpace(string(out)), err
 }
 
-// readOnlyGit says how b, which is granted github.git.read and not
-// github.git.credential, reaches its repository, with a code when that isn't
-// read-only: not_read_only when git wouldn't sign in with the token that can
-// only read, whose runs are refused (Tools.RunEnvironment), and ssh_remote
-// when its checkout's remote is an SSH address the host doesn't sign in to.
-// The connection is the binding's own `github` one, else each of the scope's
-// entries'.
-func readOnlyGit(ctx context.Context, cfg protocol.CheckConfig, scope protocol.CheckScope, b protocol.CheckBinding) (item, code string) {
+// gitSignsInAs are the connections the host signs b's git in on: its own
+// `github` one, else each of the scope's entries'. why says why git wouldn't
+// sign in with a token of a GitHub App's, which alone can be held to less than
+// its owner has (Tools.RunEnvironment), or is "".
+func gitSignsInAs(cfg protocol.CheckConfig, scope protocol.CheckScope, b protocol.CheckBinding) (uses []ConnectionConfig, why string) {
 	conns := map[string]ConnectionConfig{}
 	for _, c := range cfg.Connections {
 		if conn, err := ParseConnection(c.Config); c.Type == Type && err == nil {
 			conns[c.ID] = conn
 		}
 	}
-	var uses []ConnectionConfig
 	if own, ok := conns[b.Connection]; ok {
 		uses = append(uses, own)
 	} else {
@@ -257,11 +265,24 @@ func readOnlyGit(ctx context.Context, cfg protocol.CheckConfig, scope protocol.C
 			}
 		}
 	}
-	if len(uses) == 0 {
-		return fmt.Sprintf("granted %s, but it has no github connection to sign git in with, so its runs don't start; set the binding's connection", OpGitRead), "not_read_only"
+	switch {
+	case len(uses) == 0:
+		why = "it has no github connection to sign git in with; set the binding's connection"
+	case slices.ContainsFunc(uses, func(c ConnectionConfig) bool { return c.Git != GitBot }):
+		why = notReadOnly
 	}
-	if slices.ContainsFunc(uses, func(c ConnectionConfig) bool { return c.Git != GitBot }) {
-		return fmt.Sprintf("granted %s, but its runs don't start: %s", OpGitRead, notReadOnly), "not_read_only"
+	return uses, why
+}
+
+// readOnlyGit says how b, which is granted github.git.read and not
+// github.git.credential, reaches its repository, with a code when that isn't
+// read-only: not_read_only when git wouldn't sign in with the token that can
+// only read, whose runs are refused (Tools.RunEnvironment), and ssh_remote
+// when its checkout's remote is an SSH address the host doesn't sign in to.
+func readOnlyGit(ctx context.Context, cfg protocol.CheckConfig, scope protocol.CheckScope, b protocol.CheckBinding) (item, code string) {
+	uses, why := gitSignsInAs(cfg, scope, b)
+	if why != "" {
+		return fmt.Sprintf("granted %s, but its runs don't start: %s", OpGitRead, why), "not_read_only"
 	}
 	var res gitWorkspace
 	if b.Resource != nil && b.Resource.Provider == "git" && json.Unmarshal(b.Resource.Config, &res) == nil && res.Checkout != "" {
@@ -294,6 +315,8 @@ func readOnlyGit(ctx context.Context, cfg protocol.CheckConfig, scope protocol.C
 // It warns about a binding whose git resource names a GitHub repository it
 // can't use: one on another host than its connection's, or one with no
 // `github` connection to act as and no entry registering it.
+// A binding with access.github has what that lists and nothing else, and is
+// warned about when its git resource clones a repository that isn't there.
 func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: "github_access", Status: inproc.CheckOK, Code: "ok"}
 	warn := func(code, item string) {
@@ -329,10 +352,31 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 			if b.Resource != nil {
 				resHost, resRepo, cloned = ResourceRepository(b.Resource.Provider, b.Resource.Config)
 			}
-			if !reaches && !cloned {
+			if !reaches && !cloned && b.Access == nil {
 				continue
 			}
 			name := scope.ID + "/" + b.Name
+			if access, err := ParseAccess(b.Access); b.Access != nil && err == nil {
+				n++
+				if cloned && (resHost == "github.com" || slices.Contains(slices.Collect(maps.Values(hosts)), resHost)) && access.of(resRepo).gitOp(b.Operations) == "" {
+					warn("resource_not_allowed", fmt.Sprintf("%s: clones %s, but git may not use it: its access.github doesn't list it with %s or %s, one of which the binding is granted (a private repository won't clone)", name, resRepo, OpGitRead, OpGitCredential))
+				}
+				var repos []string
+				for _, r := range access.Repos {
+					repos = append(repos, r.Repo+" ("+strings.Join(r.Operations, ", ")+")")
+					for _, op := range r.Operations {
+						if !slices.Contains(b.Operations, op) {
+							warn("operation_not_granted", fmt.Sprintf("%s: its access.github allows %s in %s, but the binding isn't granted it, so its runs can't use it; add it to the binding's operations and the scope's authorization.operations", name, op, r.Repo))
+						}
+					}
+				}
+				if len(repos) == 0 {
+					repos = []string{"no GitHub repository"}
+				}
+				sort.Strings(repos)
+				check.Items = append(check.Items, name+": may use "+strings.Join(repos, ", ")+", and nothing else")
+				continue
+			}
 			repos := slices.Clone(entries)
 			registered := slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(strings.ToLower(e), strings.ToLower(resRepo)+" ") })
 			granted := false

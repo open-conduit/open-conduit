@@ -901,6 +901,25 @@ func (c *ConfigService) Authorize(_ context.Context, check runtime.AuthorityChec
 	return s.AuthorizeWorkKind(check.ScopeID, check.Binding, check.WorkKind)
 }
 
+// Access is the access config the current generation gives a binding for the
+// extension named owner (extension.Authority.Access), nil for none. It is
+// never the attempt's pinned one: an operator who takes something off a
+// binding means it for the runs going on too. A scope or binding that is off or
+// gone is refused (config.ErrDenied), since nil would say the binding has
+// whatever its scope does.
+func (c *ConfigService) Access(scope domain.ID, binding, owner string) (json.RawMessage, error) {
+	current, _ := c.Current()
+	s, ok := current.Scope(scope)
+	if !ok || !s.Enabled {
+		return nil, config.ErrDenied
+	}
+	b, ok := s.Binding(binding)
+	if !ok {
+		return nil, config.ErrDenied
+	}
+	return b.Access[owner], nil
+}
+
 // Refusal classifies a refused toolbelt call (runtime.ToolbeltOptions.Refusal)
 // against the generation the call's execution is pinned to: an operation
 // its binding's playbook declares is runtime.RefusalConfigDrift, the grant

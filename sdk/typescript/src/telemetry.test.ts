@@ -308,6 +308,42 @@ test("a run environment is declared and gets the run the host asks for", async (
   bare.close();
 });
 
+test("access is declared, checked and given to operations and the run environment", async () => {
+  const seen: unknown[] = [];
+  const ext = extension("acme", { version: "0.1.0" })
+    .operation("acme.read", {
+      input: t.object({}),
+      handler: (_, { authority }) => {
+        seen.push(authority.access);
+        return {};
+      },
+    })
+    .access(
+      (config) => {
+        if (!Array.isArray((config as { rooms?: unknown }).rooms))
+          throw new Error("rooms is required");
+      },
+      [{ name: "rooms" }],
+    )
+    .runEnvironment((r) => {
+      seen.push(r.access);
+      return {};
+    });
+  assert.deepEqual(ext.manifest.provides.access, {
+    fields: [{ name: "rooms" }],
+  });
+  assert.throws(() => ext.access(() => {}), /twice/);
+  const h = await testHost(ext, { scopes: ["s1"] });
+  const access = { rooms: ["a"] };
+  await h.validate("access", "acme", access);
+  await assert.rejects(h.validate("access", "acme", {}));
+  await h.operation("acme.read", {}, { access });
+  await h.runEnvironment({ owner, access });
+  await h.runEnvironment({ owner });
+  assert.deepEqual(seen, [access, access, undefined]);
+  h.close();
+});
+
 test("a run layer the host can't write fails the run; files with nowhere to go are dropped", async () => {
   const layered = (files: Record<string, string>) =>
     extension("acme", { version: "0.1.0" }).runEnvironment(() => ({

@@ -127,6 +127,7 @@ func (*Extension) Types() []inproc.ConfigType {
 		{Kind: protocol.ValidateConnection, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateConnection(raw) }, Fields: connectionFields()},
 		{Kind: protocol.ValidateExtension, Type: Type, Ingress: true, Validate: ValidateExtension, Sources: entrySources, Settings: ExtensionSettings, Fields: entryFields()},
 		{Kind: protocol.ValidateRoute, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateRoute(raw) }},
+		{Kind: protocol.ValidateAccess, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { _, err := ParseAccess(raw); return err }, Fields: accessFields()},
 	}
 }
 
@@ -414,9 +415,14 @@ func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inp
 		}
 	}
 	v := x.registrations(ctx)
-	if len(v.Entries) == 0 {
+	listed := x.accessItems(ctx, cfg)
+	if len(v.Entries) == 0 && len(listed) == 0 {
 		check.Status, check.Code = inproc.CheckInfo, "not_configured"
 		return check
+	}
+	for _, w := range listed {
+		raise(w.status, w.code)
+		check.Items = append(check.Items, w.item)
 	}
 	dry := x.dryRun()
 	for _, e := range v.Entries {
@@ -728,7 +734,8 @@ func (x *Extension) writerItems(ctx context.Context, e ViewEntry, entry *Client)
 	return out
 }
 
-// permissionItems warns about each binding in the entry's scope granted an
+// permissionItems warns about each binding in the entry's scope granted, and
+// with access.github allowed in the entry's repository, an
 // operation (opPermissions) whose GitHub App installation on the code
 // repository lacks a permission it needs, so GitHub would refuse every
 // call: github.pr.resolve without Contents write, say. Each operation is
@@ -789,6 +796,7 @@ func (x *Extension) permissionItems(ctx context.Context, cfg protocol.CheckConfi
 			continue
 		}
 		for _, b := range scope.Bindings {
+			b.Operations = operationsIn(b.Access, b.Operations, s.Repo)
 			own := b.Connection
 			if own == e.Connection || !github[own] {
 				own = ""
@@ -884,7 +892,7 @@ func (x *Extension) readItems(ctx context.Context, cfg protocol.CheckConfig, e V
 		}
 		for _, b := range scope.Bindings {
 			github := slices.ContainsFunc(cfg.Connections, func(c protocol.CheckConnection) bool { return c.ID == b.Connection && c.Type == Type })
-			if github && signsGitIn(b.Operations) && !slices.Contains(conns, b.Connection) {
+			if github && b.Access == nil && signsGitIn(b.Operations) && !slices.Contains(conns, b.Connection) {
 				conns = append(conns, b.Connection)
 			}
 		}
@@ -930,6 +938,71 @@ func (x *Extension) readItems(ctx context.Context, cfg protocol.CheckConfig, e V
 	return out
 }
 
+// accessItems says, for each binding with access.github, whether the App its
+// runs reach GitHub as can read every repository that lists, with a warning for
+// each it can't.
+func (x *Extension) accessItems(ctx context.Context, cfg protocol.CheckConfig) []writerItem {
+	var out []writerItem
+	for _, scope := range cfg.Scopes {
+		for _, b := range scope.Bindings {
+			access, err := ParseAccess(b.Access)
+			if b.Access == nil || err != nil {
+				continue
+			}
+			name := scope.ID + "/" + b.Name
+			warn := func(code, format string, args ...any) {
+				out = append(out, writerItem{inproc.CheckWarn, code, name + ": " + fmt.Sprintf(format, args...)})
+			}
+			conns := x.accessConnections(cfg, scope, b)
+			if len(conns) != 1 {
+				warn("no_connection", "has access.github, but there is no one GitHub connection to reach what that lists on; set the binding's connection")
+				continue
+			}
+			client, err := x.clients.Client(domain.ID(scope.ID), conns[0], nil)
+			if err != nil {
+				warn("writer_unavailable", "its GitHub connection %s can't be used", conns[0])
+				continue
+			}
+			if !client.hasApp() {
+				continue // what its token can use, only GitHub knows
+			}
+			bad := len(out)
+			for _, r := range access.Repos {
+				cx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				perms, known, err := client.WriterPermissions(cx, r.Repo)
+				cancel()
+				switch {
+				case noAccess(err):
+					warn("access_repo_unavailable", "its access.github lists %s, but %s isn't installed on it, so its runs can't use it if it is private; install the App on it, or take it off the list", r.Repo, client.Writer())
+				case err != nil || !known:
+					warn("installation_unreadable", "%s's installation on %s, which its access.github lists, could not be read", client.Writer(), r.Repo)
+				case !covers(perms["contents"], "read"):
+					warn("access_repo_unavailable", "its access.github lists %s, but %s has Contents none on it, so its runs can't read it if it is private; grant Contents read in the App's settings", r.Repo, client.Writer())
+				}
+			}
+			if len(out) == bad {
+				out = append(out, writerItem{inproc.CheckOK, "verified", fmt.Sprintf("%s: %s is installed on every repository its access.github lists", name, client.Writer())})
+			}
+		}
+	}
+	return out
+}
+
+// accessConnections are the connections Tools.accessClient would choose from
+// for b: its own `github` one, else each that the scope's entries name.
+func (x *Extension) accessConnections(cfg protocol.CheckConfig, scope protocol.CheckScope, b protocol.CheckBinding) []string {
+	if slices.ContainsFunc(cfg.Connections, func(c protocol.CheckConnection) bool { return c.ID == b.Connection && c.Type == Type }) {
+		return []string{b.Connection}
+	}
+	var out []string
+	for _, e := range scope.Entries {
+		if e.Type == Type && !slices.Contains(out, e.Connection) {
+			out = append(out, e.Connection)
+		}
+	}
+	return out
+}
+
 // checkBase is the entry's base branch: base_branch, else the code
 // repository's default branch, or "" when it can't be read.
 func checkBase(ctx context.Context, c *Client, s Settings, a Access) string {
@@ -963,7 +1036,7 @@ func (x *Extension) workflowWriters(cfg protocol.CheckConfig, e ViewEntry, entry
 			continue
 		}
 		for _, b := range scope.Bindings {
-			if !slices.Contains(b.Operations, OpGitCredential) {
+			if !slices.Contains(operationsIn(b.Access, b.Operations, e.Settings.Repo), OpGitCredential) {
 				continue
 			}
 			client := entry

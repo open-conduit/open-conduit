@@ -96,6 +96,9 @@ func manifestAdapters(m protocol.Manifest) []cli.Adapter {
 			}
 		})
 	}
+	if p.Access != nil {
+		add("binding access", m.Name, p.Access.Fields, func(a *cli.Adapter, f []cli.Field) { a.Access = f })
+	}
 	for _, r := range p.Resources {
 		add("resource", r.Type, protocol.WithSettingDefaults(r.Fields, r.Settings), func(a *cli.Adapter, f []cli.Field) {
 			if len(f) > 0 || a.Resource == nil {

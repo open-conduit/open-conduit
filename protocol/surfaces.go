@@ -119,6 +119,9 @@ const (
 	// config nobody has applied, so answering must start, store, reach and
 	// change nothing.
 	ValidateSources = "sources"
+	// ValidateAccess checks a binding's access config for an extension that
+	// declares access (Provides.Access). Type is the extension's name.
+	ValidateAccess = "access"
 )
 
 // ValidateParams asks the extension to check one opaque config object of
@@ -1140,6 +1143,9 @@ type RunEnvironmentParams struct {
 	// Operations are the toolbelt operations the run is granted
 	// (extension.RunEnvironmentRequest.Operations).
 	Operations []string `json:"operations,omitempty"`
+	// Access is the binding's access config for the extension
+	// (extension.RunEnvironmentRequest.Access).
+	Access json.RawMessage `json:"access,omitempty"`
 	// FilesDir is where the host writes the result's files, or empty when
 	// the run has no directory for them (extension.RunEnvironmentRequest).
 	FilesDir string `json:"files_dir,omitempty"`

@@ -161,6 +161,8 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 						p.Connections[i].Fields = slices.Clone(ct.Fields)
 					}
 				}
+			case protocol.ValidateAccess:
+				p.Access = &protocol.AccessDecl{Fields: slices.Clone(ct.Fields)}
 			case protocol.ValidateExtension:
 				if !hasExtension(p.Extensions, ct.Type) {
 					p.Extensions = append(p.Extensions, protocol.ExtensionDecl{Type: ct.Type, Ingress: ct.Ingress})

@@ -99,7 +99,13 @@ func (v version) in(out map[string]any) map[string]any {
 //
 // Only operations that read contents, commits or branches may use it. Any other
 // takes pullSource, which knows nothing of read_repos.
+//
+// A binding with access reads the repositories that allow the operation there
+// (accessRead).
 func (t *Tools) readSource(ctx context.Context, b *bound, repo string) (Source, error) {
+	if b.access != nil {
+		return t.accessRead(ctx, b, strings.TrimSpace(repo))
+	}
 	src, err := t.pullSource(b, repo)
 	if !refusedAs(err, "unregistered_repo") {
 		return src, err
@@ -120,18 +126,23 @@ func (t *Tools) readSource(ctx context.Context, b *bound, repo string) (Source, 
 		}
 		return Source{}, refuse("unregistered_repo", "%s isn't a repository this Work's scope registers, its binding grants or read_repos lists. An operator can let this run read it: %s", repo, howToList(repo, entries))
 	}
-	client, err := from.Client.contentsReader(ctx, listed)
+	return listedReader(ctx, from.Client, from.Connection, from.Settings.Scope, listed, "read_repos")
+}
+
+// listedReader is repo, which by lists for reading, as a Source on client's
+// connection that can read its contents and do nothing else. None of an entry's
+// settings are its: its base branch is its default one.
+func listedReader(ctx context.Context, client *Client, connection, scope, repo, by string) (Source, error) {
+	reader, err := client.contentsReader(ctx, repo)
 	switch {
 	case errors.Is(err, ErrStaticToken):
-		return Source{}, refuse("github_static_token", "read_repos lists %s, but this GitHub connection signs in with a token, not an App, so there is no token to mint that can only read it", listed)
+		return Source{}, refuse("github_static_token", "%s lists %s, but this GitHub connection signs in with a token, not an App, so there is no token to mint that can only read it", by, repo)
 	case noAccess(err):
-		return Source{}, refuse("read_repo_unavailable", "read_repos lists %s, but GitHub gives %s no token to read it: ask an operator to install the App on it, with Contents read", listed, from.Client.Writer())
+		return Source{}, refuse("read_repo_unavailable", "%s lists %s, but GitHub gives %s no token to read it: ask an operator to install the App on it, with Contents read", by, repo, client.Writer())
 	case err != nil:
 		return Source{}, err
 	}
-	// None of the entry's settings are the listed repository's: its base
-	// branch is its default one.
-	return Source{Settings: Settings{Scope: from.Settings.Scope, Repo: listed, TrackerRepo: listed}, Connection: from.Connection, Client: client}, nil
+	return Source{Settings: Settings{Scope: scope, Repo: repo, TrackerRepo: repo}, Connection: connection, Client: reader}, nil
 }
 
 // versionOf is the commit a read of src's repository is of: the one the
@@ -152,7 +163,8 @@ func (t *Tools) versionOf(ctx context.Context, b *bound, src Source, named strin
 	}
 	if b.pull > 0 && strings.EqualFold(src.Settings.Repo, b.code.Settings.Repo) {
 		// The base branch is the code before the change the Work is about.
-		p, err := src.Client.Pull(ctx, src.Settings.Repo, b.pull)
+		// src may be able to read contents alone.
+		p, err := b.code.Client.Pull(ctx, src.Settings.Repo, b.pull)
 		return version{p.Head.SHA, fmt.Sprintf("the head of PR #%d when this was read", b.pull)}, err
 	}
 	branch, sha, err := baseHead(ctx, src)

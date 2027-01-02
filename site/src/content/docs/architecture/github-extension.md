@@ -128,6 +128,9 @@ With `git` `bot`:
   - It is empty by default, because someone who can start an agent here may not be allowed to see the other repository, and the agent could show them its code.
   - The Work's own repository keeps its write access if it is listed too.
   - The operations that [read a repository without a checkout](../engineering-tools/#reading-a-repository) take a listed one too, whatever `git` is.
+- **A binding can have a list of its own instead.**
+  Its `access.github` names every repository its runs may use and the operations allowed in each ([which repositories a Work may use](../engineering-tools/#which-repositories-a-work-may-use)).
+  git gets a token for each by those operations, and a run whose git wouldn't sign in with one fails before it starts.
 - **Commits are the App's.**
   Its bot user is author and committer, and signing is off, because your signing key isn't the bot's.
 

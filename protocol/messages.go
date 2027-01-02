@@ -1518,6 +1518,8 @@ type CheckBinding struct {
 	PassEnv   []string       `json:"pass_env,omitempty"`
 	Resource  *CheckResource `json:"resource,omitempty"`
 	Isolation string         `json:"isolation,omitempty"`
+	// Access is the binding's access config for the extension checked.
+	Access json.RawMessage `json:"access,omitempty"`
 	// Sandbox is the binding's sandbox, when its provider is one the
 	// extension declares (manifest sandboxes).
 	Sandbox *CheckSandbox `json:"sandbox,omitempty"`

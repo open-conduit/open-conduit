@@ -115,6 +115,13 @@ type Authority struct {
 	// only when it asks. An extension that serves an access to one finds here
 	// whether its caller has it.
 	Resources []ResourceGrant `json:",omitempty"`
+	// Access is what the operator lets the Execution's binding use of what
+	// the serving extension reaches: the binding's access config for that
+	// extension, which it validated, or nil when the binding has none. With
+	// one, it is all the binding has, whatever its scope or another binding
+	// has. The host reads it from the current config at each call, never from
+	// what the attempt pinned, and gives an extension only its own.
+	Access json.RawMessage `json:",omitempty"`
 }
 
 // BindingResource is the workspace resource a binding declares: its

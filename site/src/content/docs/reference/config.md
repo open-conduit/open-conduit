@@ -139,6 +139,7 @@ Each entry of a scope's `bindings`.
 
 | Field | Type | Required | Default | Meaning |
 | --- | --- | --- | --- | --- |
+| `access` | object |  |  | What the binding's runs may use of what an extension reaches, by extension name, each in that extension's own terms (the github extension's lists repositories and the operations allowed in each). It is then all they have there, whatever the scope's entries give the other bindings, and no other binding has it. A change applies at a run's next call. Refused for an extension that doesn't take one. |
 | `config` | object |  |  | The executor's own config (open-conduit adapters TYPE). |
 | `connection` | string |  |  | Connection the executor's tools act through. |
 | `container` | object |  |  | Container provider and its config, pinned to an image digest. |
@@ -476,7 +477,7 @@ Resource `config`:
 
 ### GitHub (`github`)
 
-Issues, pull requests, comments, reviews and checks of a repository; the engineering tools. Registers: connection, extension, route, route:github-hold, executor:github-hold.
+Issues, pull requests, comments, reviews and checks of a repository; the engineering tools. Registers: connection, extension, route, route:github-hold, executor:github-hold, binding access.
 Set up with `open-conduit init github`.
 
 Connection `config`:
@@ -523,6 +524,12 @@ Extension entry `config`:
 | `no_checks_minutes` | `10` | -1 disables |
 | `workflows` |  | workflow files github.workflow.run may start, such as release.yml (none by default) |
 | `read_repos` |  | other repositories, as owner/name, that this repository's runs may read and never write, with their git (git bot) and with the operations that read files, commits and branches; the connection's App must be installed on each (none by default) |
+
+Binding `access`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `repos` |  | Required. the repositories this binding's runs may use, and no others, each as {"repo": "owner/name", "operations": [...]} with the GitHub operations allowed there, which the binding must be granted too; github.git.read lets git fetch from it and github.git.credential lets it push as well |
 
 ### Human (`human`)
 

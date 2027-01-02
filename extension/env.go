@@ -2,6 +2,7 @@ package extension
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -26,6 +27,9 @@ type RunEnvironmentRequest struct {
 	// operation's Authority.Operations carries them, so that an extension
 	// can refuse a run its layer can't hold to its grant.
 	Operations []string
+	// Access is the binding's access config for the extension asked, as it is
+	// now, or nil (Authority.Access).
+	Access json.RawMessage
 	// FilesDir is the directory the host writes the layer's files to
 	// (RunLayer.Files), so an environment variable can name one: a
 	// host-kept directory of the run's own that the run reads at the

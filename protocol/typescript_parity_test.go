@@ -40,6 +40,7 @@ var typescriptWire = map[string]any{
 	"ConfigEntry":                           protocol.ConfigEntry{},
 	"ScopeConnections":                      protocol.ScopeConnections{},
 	"BindingResource":                       protocol.BindingResource{},
+	"AccessDecl":                            protocol.AccessDecl{},
 	"KVState":                               protocol.KVState{},
 	"ConfigureParams":                       protocol.ConfigureParams{},
 	"ConfigureResult":                       protocol.ConfigureResult{},

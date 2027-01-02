@@ -45,6 +45,9 @@ type Registry struct {
 	// Policy is the operator's policy above the config (--policy), which
 	// every config must fit inside; nil is none.
 	Policy *Policy
+	// Access are the extensions that hold a binding to its access config for
+	// them (protocol.Provides.Access), by name, each with its check of one.
+	Access map[string]func(json.RawMessage) error
 	// ResourceConfig optionally validates a registered provider's binding
 	// resource config at load/apply time. Its error text is never echoed.
 	ResourceConfig map[string]func(json.RawMessage) error
@@ -890,6 +893,14 @@ func (v *validator) registration(p string, b Binding) {
 		}
 	}
 	v.resourceGrants(p, b)
+	for _, name := range slices.Sorted(maps.Keys(b.Access)) {
+		at := ptr(p+"/access", name)
+		if check, ok := v.reg.Access[name]; !ok {
+			v.fail(at, "unknown_registration", "no extension of this name holds a binding to its access, so nothing would enforce this; use the name of one that does"+registeredNames(v.reg.Access, name))
+		} else {
+			v.owned(at, check(b.Access[name]), fmt.Sprintf("extension %s rejected this access; correct it against the extension's documented config", name))
+		}
+	}
 	exec, ok := v.reg.Executors[b.Executor]
 	if !ok {
 		v.fail(p+"/executor", "unknown_registration", "executor is not registered; use a registered executor"+registeredNames(v.reg.Executors, b.Executor))

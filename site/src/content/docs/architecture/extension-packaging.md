@@ -72,6 +72,7 @@ Set what can't be inferred with `sdk.Version`, `sdk.Summary`, `sdk.Permissions` 
 | `IngressType(type, lookup, families…)`, `Family(families…)` | `extensions[]` with `ingress`, and `families[]` |
 | `EntrySources(type, fn)` | `sources` on an ingress type: `fn` says which sources `Configure` would declare for an entry, from the entry alone |
 | `Recurrence(kind, fn)`, `DependencyFilter(fn)` | `recurrences[]`, `dependency_filter` |
+| `Access(fields…)` | `access`: the package takes a binding's `access`, which `Validate` checks with kind `access` |
 
 **Operation inputs are decoded strictly.**
 A missing required field, an unknown field or a value of the wrong type is refused with `bad_request` and a message naming the field, before the handler runs.
@@ -220,6 +221,7 @@ void ext.main();
 | `signIns({ kinds, start, complete, list, forget })` | `sign_ins[]`, with `keepSecret`, `keptSecret` and `dropSecret` on the host ([sign-ins](../extension-protocol/#sign-ins)) |
 | `setup({ type, summary, usage, firstRun, trial, run })` | `setup`: the `open-conduit init <type>` flow |
 | `configCandidate(fn, { edits })` | `config_candidate`, and the `config.read` permission |
+| `access(validate, fields?)` | `access`: the package takes a binding's `access`, which operations find in `authority.access` |
 | `recurrence(kind, fn)`, `dependencyFilter(fn)` | `recurrences[]`, `dependency_filter`, which needs a wait operation. Both are synchronous and get no host, since the host calls them inside its transaction |
 | `operationGate(fn)`, `startGate(fn)` | `operation_gate` and `start_gate`, with the permissions `operation.gate` and `work.start_gate` |
 | `target(kind, fn)`, `onSegmentEnd(fn)`, `onWorkErased(fn)`, `render(fn)`, `describe(fn)` | `targets[]`, `segment_end`, `work_erased`, `render`, `describe_events` |

@@ -56,7 +56,9 @@ The refusals say which rule applied:
 - `no_issue`: the operation needs an issue's Work.
 - `acknowledgement`: [acknowledgement Work](../github-extension/#acknowledgement-work) can't open or edit PRs, upload files, or hold, release or close an issue.
 - `pull_request_work`: a PR's [own Work](../github-extension/#pull-request-work) opens no PRs.
-- `no_repository`: the scope registers no repository and the binding grants none.
+- `no_repository`: the scope registers no repository and the binding grants none, or the binding's `access.github` allows the operation in none.
+- `operation_not_allowed`: the binding's `access.github` lists the repository without this operation.
+- `no_connection`: the binding has `access.github`, names no `github` connection, and its scope has no one connection to use instead.
 
 **Another PR stays its owner's.**
 Commenting on or reviewing a PR never attaches it to the calling Work.
@@ -80,6 +82,28 @@ The allowed set is both together.
 A prompt can only name one of them.
 A repository only a binding grants brings no events, so waiting on its PRs or issues is refused (`not_registered`).
 Nothing works its issues either, so one opened there can't be held or backlogged (`hold_unsupported`, `backlog_unsupported`).
+
+**A binding with `access.github` has what that lists, in place of both.**
+It lists repositories, each with the operations allowed there ([give one agent its own repositories](../../guides/github-bot/#give-one-agent-its-own-repositories)).
+The entries' `read_repos` don't count for it either, and no other binding has what it lists.
+A call that names no `repo` acts on the Work's own repository, else the only one listed with that operation, else, of those, the one its `git` resource clones.
+The list is read at each call, so a change holds for runs already going.
+
+### What works in a second repository
+
+`access.github` can list any operation for any repository, but some have no way to act outside the Work's own.
+Listing them for a second repository does nothing.
+
+| Operation | In a second repository |
+| --- | --- |
+| `github.git.read`, `github.git.credential`, `github.pr.view`, `.diff`, `.search`, `.comment`, `.reply`, `.resolve`, `.review`, `.merge`, `.dequeue`, `.update-branch`, `github.pr.list` with `open`, `github.checks`, `github.checks.log`, and the [reads without a checkout](#reading-a-repository) | Any Work. |
+| `github.attachment.get` | Work with an issue or PR, for a link under that repository. |
+| `github.pr.create` | Only Work with no issue or PR of its own. An issue's Work opens PRs in its issue's repository, and a PR's own Work opens none. |
+| `github.pr.edit`, `github.checks.rerun`, `github.comment.edit`, `github.pr.list` without `open` | Only Work with no issue or PR of its own, for the PRs it opened in a repository that an entry in its scope registers. |
+| `github.wait` | Any Work, on PRs in a repository that an entry in its scope registers. |
+| `github.workflow.run` | Any Work, where an entry in its scope registers the repository and lists the workflow. |
+| `github.issue.view`, `.comment`, `.list`, `.create`, `.release` | Only the tracker of another project, named with `project`, which the scope's `file_scopes` or `read_scopes` must allow as well. For Work with no issue or PR of its own, the scope's first tracker listed with the operation, else the one repository listed with it. |
+| `github.issue.close`, `github.attachment.upload`, `github.hold`, `github.hold.status` | None: they act on the Work's own issue. |
 
 ### Reading a repository
 
@@ -196,6 +220,7 @@ Grant `github.git.read` instead to one that only reads: its token has Contents r
   It covers one repository, with Contents write, the issue or PR write that the execution's granted operations already allow, and any `git_permissions` the connection adds.
   What the App's installation doesn't hold is left out, and doctor warns `git_permission_missing`.
   A repository that `read_repos` lists on the code repository's entry gets a token of its own, with Contents read alone.
+  For a binding with `access.github`, each repository's token goes by the operations listed for that repository.
 - **It is revoked** when the execution's segment ends.
 - **It needs a GitHub App.**
   A token connection is refused `github_static_token`.
