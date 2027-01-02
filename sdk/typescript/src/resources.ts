@@ -203,6 +203,13 @@ export interface ResourceOut {
    */
   snapshot?: string;
   /**
+   * Your name for what the owner's own changes go on, when you give each Work
+   * one of its own (a branch, say): what others find them under once shared.
+   * The host gives it to operations with the Work's resource. It has
+   * snapshot's limits.
+   */
+  line?: string;
+  /**
    * The newest version upstream, when the acquisition has just been there (to
    * make the resource, say): snapshot itself when the resource holds it.
    * Leave it out otherwise, and the host asks refresh with look.
@@ -980,6 +987,7 @@ function resourceOut(r: ResourceOut): ResourceResult["resource"] {
     ...(r.created ? { created: true } : {}),
     ...(r.remadeNote ? { remade_note: r.remadeNote } : {}),
     ...(r.snapshot ? { snapshot: r.snapshot } : {}),
+    ...(r.line ? { line: r.line } : {}),
     ...(r.latest ? { latest: r.latest } : {}),
   };
 }

@@ -59,7 +59,7 @@ The causal limits can't stop that loop, because each read is a fresh run.
 
 | Config | Fields |
 | --- | --- |
-| Entry (`type: observe`) | `sources`: `[{name, reporters}]`. A name is up to 64 lower case letters, digits, `.`, `_` and `-`. Each source lists at least one binding. The entry takes no secrets. |
+| Entry (`type: observe`) | `sources`: `[{name, reporters}]`. A name is up to 64 lower case letters, digits, `.`, `_` and `-`. Each source lists at least one binding, and each must be one of the scope. The entry takes no secrets. |
 | Route (`handler: observe`) | `source`: the source whose threads the route takes. |
 
 Several entries in a scope may declare the same source, and their reporters are combined.

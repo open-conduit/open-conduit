@@ -643,9 +643,11 @@ type rule struct {
 var (
 	channelRule = rule{func(ch string) bool { return slackIDPattern.MatchString(ch) && !IsDirect(ch) }, "invalid_channel", "channels must be Slack channel IDs (C… or G…)"}
 	userRule    = rule{isUser, "invalid_user", "direct_messages.users must be Slack user IDs (U… or W…)"}
-	stopRule    = rule{func(r string) bool { u, ok := strings.CutPrefix(r, "slack:"); return ok && isUser(u) }, "invalid_user", "progress.stop must be slack:<user ID> (U… or W…)"}
-	namedRule   = rule{func(b string) bool { return strings.TrimSpace(b) != "" }, "empty_name", "a name must not be empty"}
-	mediaRule   = rule{func(t string) bool {
+	// routeUserRule is a route's users.
+	routeUserRule = rule{isUser, "invalid_user", "users must be Slack user IDs (U… or W…)"}
+	stopRule      = rule{func(r string) bool { u, ok := strings.CutPrefix(r, "slack:"); return ok && isUser(u) }, "invalid_user", "progress.stop must be slack:<user ID> (U… or W…)"}
+	namedRule     = rule{func(b string) bool { return strings.TrimSpace(b) != "" }, "empty_name", "a name must not be empty"}
+	mediaRule     = rule{func(t string) bool {
 		return mediaTypePattern.MatchString(t) && (!strings.HasPrefix(t, "*/") || t == "*/*")
 	}, "invalid_media_type", "uploads.media_types must be lower-case media types (image/png, image/* or */*)"}
 )
@@ -951,6 +953,18 @@ func ValidateExtension(data json.RawMessage, secretNames []string) error {
 	return err
 }
 
+// entryBindings are the bindings an entry names, each once: those that post,
+// have an identity or ask for feedback (inproc.ConfigType.Bindings).
+func entryBindings(data json.RawMessage) []string {
+	s, err := parseSettings(data, nil, false)
+	if err != nil {
+		return nil
+	}
+	names := slices.Concat(slices.Collect(maps.Keys(s.Post)), slices.Collect(maps.Keys(s.Identities)), s.FeedbackBindings)
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // RouteConfig is the opaque config of a `slack` route. Channels narrows the
 // threads the route claims to those in the listed channels, and
 // DirectMessages to direct messages with the app; with neither, the route
@@ -959,6 +973,14 @@ func ValidateExtension(data json.RawMessage, secretNames []string) error {
 type RouteConfig struct {
 	Channels       []string `json:"channels,omitempty"`
 	DirectMessages bool     `json:"direct_messages,omitempty"`
+	// Start, all or mention, is what starts a conversation in the channels the
+	// route takes, in place of the entry's start. Like that, it says nothing of
+	// direct messages.
+	Start string `json:"start,omitempty"`
+	// Users are the Slack user IDs whose messages start a conversation on the
+	// route; anyone else's is the next route's. It narrows whom the entry
+	// admits (admit, direct_messages) and never adds to them.
+	Users []string `json:"users,omitempty"`
 }
 
 // ParseRoute decodes and validates a route config. Its refusal is an
@@ -973,6 +995,18 @@ func ParseRoute(data []byte) (RouteConfig, error) {
 		ce.Add("/channels", "too_many_channels", "channels must list at most 100 channel IDs")
 	}
 	sortedOnce(ce, "/channels", r.Channels, channelRule)
+	switch r.Start {
+	case "", StartAll, StartMention:
+		if r.Start != "" && r.DirectMessages && len(r.Channels) == 0 {
+			ce.Add("/start", "start_without_channels", "start says nothing of direct messages, and this route takes nothing else: remove it, or list channels")
+		}
+	default:
+		ce.Add("/start", "unknown_start", "start must be all or mention")
+	}
+	if len(r.Users) > 1000 {
+		ce.Add("/users", "too_many_users", "users must list at most 1000 user IDs")
+	}
+	sortedOnce(ce, "/users", r.Users, routeUserRule)
 	return r, ce.RefusedAs(errRoute)
 }
 
@@ -991,4 +1025,10 @@ func (r RouteConfig) Selects(channel string) bool {
 		return r.DirectMessages
 	}
 	return slices.Contains(r.Channels, channel)
+}
+
+// Hears reports whether user's message may start a conversation on the route,
+// as far as the route says (Users).
+func (r RouteConfig) Hears(user string) bool {
+	return len(r.Users) == 0 || slices.Contains(r.Users, user)
 }

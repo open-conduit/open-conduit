@@ -33,7 +33,7 @@ func TestCheck(t *testing.T) {
 		return "2.1.0 (Claude Code)", nil
 	})
 	checks := x.Checks()
-	if len(checks) != 2 || !checks[0].Offline || checks[0].Deep || !checks[1].Deep || checks[1].Offline {
+	if len(checks) < 2 || !checks[0].Offline || checks[0].Deep || !checks[1].Deep || checks[1].Offline {
 		t.Fatalf("checks %+v, want an offline check and a deep one", checks)
 	}
 	binding := func(name, executor string, cfg map[string]any) protocol.CheckBinding {
@@ -136,6 +136,22 @@ func TestLaunchNeeds(t *testing.T) {
 	}
 	if n := e.LaunchNeeds(json.RawMessage(`{"provider":{"base_url":"https://openrouter.ai/api","auth_token_secret":"router"}}`)); !slices.Equal(n.Hosts, []string{"openrouter.ai"}) {
 		t.Errorf("provider needs %+v", n)
+	}
+	for _, name := range []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"} {
+		// Only the launch knows what the daemon's own variable says.
+		if n := e.LaunchNeeds(json.RawMessage(`{"pass_env":["` + name + `"]}`)); len(n.Hosts) != 0 || !slices.Equal(n.Write, []string{"{workspace}"}) {
+			t.Errorf("passing %s needs %+v", name, n)
+		}
+		if n := e.LaunchNeedsPassing(json.RawMessage(`{}`), []string{name}); len(n.Hosts) != 0 || !slices.Equal(n.Write, []string{"{workspace}"}) {
+			t.Errorf("the binding passing %s needs %+v", name, n)
+		}
+	}
+	// A launch asks for the API's own host whatever ANTHROPIC_BASE_URL says.
+	if n := e.LaunchNeedsPassing(json.RawMessage(`{}`), []string{"HTTPS_PROXY", "ANTHROPIC_BASE_URL"}); !slices.Equal(n.Hosts, []string{"api.anthropic.com"}) {
+		t.Errorf("the binding passing other variables needs %+v", n)
+	}
+	if n := e.LaunchNeeds(json.RawMessage(`{"pass_env":["HTTPS_PROXY"]}`)); !slices.Equal(n.Hosts, []string{"api.anthropic.com"}) {
+		t.Errorf("passing another variable needs %+v", n)
 	}
 	if n := e.LaunchNeeds(json.RawMessage(`{"model":`)); len(n.Write)+len(n.Hosts) != 0 {
 		t.Errorf("a refused config needs %+v", n)

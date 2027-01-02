@@ -365,11 +365,6 @@ func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult
 				var repos []string
 				for _, r := range access.Repos {
 					repos = append(repos, r.Repo+" ("+strings.Join(r.Operations, ", ")+")")
-					for _, op := range r.Operations {
-						if !slices.Contains(granted, op) {
-							warn("operation_not_granted", fmt.Sprintf("%s: its access.github allows %s in %s, but the binding isn't granted it, so its runs can't use it; add it to the binding's operations and the scope's authorization.operations", name, op, r.Repo))
-						}
-					}
 				}
 				if len(repos) == 0 {
 					repos = []string{"no GitHub repository"}

@@ -69,23 +69,42 @@ var ErrInvalidConfig = errors.New("extproc: the extension refused the config obj
 // too: an unvalidated config is never accepted.
 func (r *Remote) Validator(kind, typ string) func(json.RawMessage, []string) error {
 	return func(config json.RawMessage, secretNames []string) error {
-		var out protocol.ValidateResult
-		if err := r.ask(protocol.ValidateParams{Kind: kind, Type: typ, Config: config, SecretNames: secretNames}, &out); err != nil {
-			if errors.Is(err, ErrUnasked) {
-				return err
-			}
-			// The package's own diagnostics (extension.ConfigError) pass
-			// through; any other refusal stays unexplained.
-			if ds := extension.ConfigDiagnostics(err); len(ds) > 0 {
-				return errors.Join(ErrInvalidConfig, &extension.ConfigError{Diagnostics: ds})
-			}
-			return ErrInvalidConfig
-		}
-		if kind == protocol.ValidateExtension || kind == protocol.ValidateRoute {
-			r.described.put(describeKey(kind, typ, config), validated{out.Describe, out.WorkKinds, out.Bindings, out.References, out.Operations})
-		}
-		return nil
+		return r.validate(protocol.ValidateParams{Kind: kind, Type: typ, Config: config, SecretNames: secretNames})
 	}
+}
+
+// ExecutorValidator is Validator for a declared executor's binding config,
+// which is also told whether the binding has a resource.
+func (r *Remote) ExecutorValidator(name string) func(json.RawMessage, []string, bool) error {
+	return func(config json.RawMessage, secretNames []string, resource bool) error {
+		return r.validate(protocol.ValidateParams{Kind: protocol.ValidateExecutor, Type: name, Config: config, SecretNames: secretNames, Resource: resource})
+	}
+}
+
+func (r *Remote) validate(p protocol.ValidateParams) error {
+	var out protocol.ValidateResult
+	if err := r.ask(p, &out); err != nil {
+		if errors.Is(err, ErrUnasked) {
+			return err
+		}
+		// The package's own diagnostics (extension.ConfigError) pass
+		// through; any other refusal stays unexplained.
+		if ds := extension.ConfigDiagnostics(err); len(ds) > 0 {
+			return errors.Join(ErrInvalidConfig, &extension.ConfigError{Diagnostics: ds})
+		}
+		return ErrInvalidConfig
+	}
+	if p.Kind == protocol.ValidateExtension || p.Kind == protocol.ValidateRoute {
+		r.described.put(describeKey(p.Kind, p.Type, p.Config), validated{out.Describe, out.WorkKinds, out.Bindings, out.References, out.Operations})
+	}
+	if len(out.LaterRefusals) > 0 {
+		later := &extension.ConfigError{}
+		for _, d := range out.LaterRefusals {
+			later.AddLater(d.Path, d.Code, d.Message)
+		}
+		return errors.Join(ErrInvalidConfig, later)
+	}
+	return nil
 }
 
 // Described is what the package said a config object of an extension or
@@ -311,11 +330,12 @@ func (r *Remote) ExecutorVersionProbe(name string) func(json.RawMessage) ([]stri
 
 // ExecutorLaunchNeeds returns what every confined launch of a binding
 // config needs, for an executor declared with launch_needs: validate with
-// kind executor_needs, none for none or a failed call.
-func (r *Remote) ExecutorLaunchNeeds(name string) func(json.RawMessage) extension.SandboxNeeds {
-	return func(config json.RawMessage) extension.SandboxNeeds {
+// kind executor_needs, none for none or a failed call. The names in the
+// binding's pass_env go with it.
+func (r *Remote) ExecutorLaunchNeeds(name string) func(json.RawMessage, []string) extension.SandboxNeeds {
+	return func(config json.RawMessage, passEnv []string) extension.SandboxNeeds {
 		var out protocol.ValidateResult
-		if err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: name, Config: config}, &out); err != nil || out.Needs == nil {
+		if err := r.ask(protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: name, Config: config, PassEnv: passEnv}, &out); err != nil || out.Needs == nil {
 			return extension.SandboxNeeds{}
 		}
 		return out.Needs.Extension()
@@ -360,6 +380,21 @@ func (r *Remote) ExecutorWarnings(name string) func(json.RawMessage) []string {
 func (r *Remote) SandboxWarnings(typ string) func(json.RawMessage) ([]string, error) {
 	return func(config json.RawMessage) ([]string, error) {
 		return r.warnings(protocol.ValidateParams{Kind: protocol.ValidateSandbox, Type: typ, Config: config, Warnings: true})
+	}
+}
+
+// SandboxShortfall returns which of an executor's known needs a policy of a
+// declared sandbox provider could never satisfy (extension.SandboxShortfaller).
+// A failed call gives none, so nothing is refused that the launch itself
+// wouldn't check.
+func (r *Remote) SandboxShortfall(typ string) func(json.RawMessage, extension.SandboxNeeds) []string {
+	return func(config json.RawMessage, needs extension.SandboxNeeds) []string {
+		n := protocol.FromSandboxNeeds(needs)
+		var out protocol.ValidateResult
+		if n.Empty() || r.ask(protocol.ValidateParams{Kind: protocol.ValidateSandbox, Type: typ, Config: config, Needs: &n}, &out) != nil {
+			return nil
+		}
+		return out.Shortfall
 	}
 }
 

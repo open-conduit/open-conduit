@@ -45,6 +45,7 @@ func base() protocol.Manifest {
 				{Type: human.TypeRequestSettled, Loss: human.RequestLoss, Sealed: true}},
 			Schemas:          []protocol.SchemaDecl{{Name: "human.answer", Versions: []int{1}}, {Name: "human.filter", Versions: []int{1}}, {Name: "human.tool", Versions: []int{1}}, {Name: "human.request", Versions: []int{1}}},
 			Operations:       []protocol.OperationDecl{{Name: human.OpAsk, Kind: protocol.OperationWait, Guidance: human.AskGuidance()}},
+			Checks:           []protocol.CheckDecl{{Name: Name + "-config"}},
 			DependencyFilter: true, OperationGate: true, StartGate: true, Panels: true, EntryNamed: true}}
 }
 

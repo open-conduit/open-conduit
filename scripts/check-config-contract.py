@@ -120,6 +120,11 @@ def check(config):
                 fail(path + '/limits/' + key, 'limit_widening')
             result['limits'][key] = value
         result['secret_refs'].update(scope.get('secret_refs', {}))
+        # An entry that brings events in stays with the scope that declares
+        # it; a child can still name it, to disable it or replace it.
+        for extension in result['extensions'].values():
+            if extension.get('type', '').endswith('_ingress'):
+                extension['disabled'] = True
         for category in ('bindings', 'routes', 'extensions'):
             names = set()
             for j, entry in enumerate(scope.get(category, [])):
@@ -198,7 +203,7 @@ def check(config):
                 fail(ep + '/connection', 'connection_denied')
             if any(not result['secret_refs'].get(s) for s in extension.get('secret_names', [])):
                 fail(ep + '/secret_names', 'unknown_secret')
-            if extension['type'].endswith('_ingress') and extension.get('config', {}).get('scope') != scope_id:
+            if extension['type'].endswith('_ingress') and extension.get('config', {}).get('scope', scope_id) != scope_id:
                 fail(ep + '/config/scope', 'ingress_target_mismatch')
         visiting.remove(scope_id)
         effective[scope_id] = result

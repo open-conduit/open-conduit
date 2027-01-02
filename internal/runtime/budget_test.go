@@ -625,3 +625,99 @@ func TestBudgetsNameTheMostUsed(t *testing.T) {
 		t.Fatalf("%+v, %v", budgets, err)
 	}
 }
+
+// A budget on a binding counts and holds only the turns that binding runs, and
+// leaves a budget on all of them as it is.
+func TestBudgetOnOneBinding(t *testing.T) {
+	f, s, control, a, _ := budgetFixture(t, 2, []runtime.Budget{
+		{Unit: "usd", Per: runtime.BudgetPerAll, Binding: "other", Max: 1},
+		{Unit: "turns", Per: runtime.BudgetPerWork, Binding: "fixture", Max: 1, PinnedMax: 1},
+		{Unit: "turns", Per: runtime.BudgetPerWork, Max: 50},
+	})
+	ctx := context.Background()
+	x, err := s.Start(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requeue(t, f, "scope-a", "binding-again")
+	if err = s.Observe(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SettleBudgets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := budgetsUsed(t, s, everyScope), "usd per all: every scope 0 | turns per work: work/scope-a 1 | turns per work: work/scope-a 1"; got != want {
+		t.Fatalf("used %s, want %s", got, want)
+	}
+	if _, err = s.Start(ctx, a); !errors.Is(err, runtime.ErrBudgetHeld) {
+		t.Fatalf("a second turn on a binding at its limit: %v", err)
+	}
+	var w domain.Work
+	routingRead(t, f, func(tx storage.Tx) error {
+		h, held, err := runtime.HoldInTx(tx, a)
+		if err != nil {
+			return err
+		}
+		if !held || !strings.Contains(h.Reason, "1 turns per Work on the fixture binding") {
+			t.Errorf("held %v: %q", held, h.Reason)
+		}
+		w, err = tx.Work(a)
+		return err
+	})
+	if _, err = control.ReleaseWork(ctx, a, w.Revision, "more", "binding-release"); !errors.Is(err, runtime.ErrBudgetPinned) {
+		t.Fatalf("release past the policy's limit on the binding: %v", err)
+	}
+}
+
+// A budget that includes children is one count of a scope and those below it,
+// shown only to a reader of all of them.
+func TestBudgetIncludesChildren(t *testing.T) {
+	f, s, _, a, b := budgetFixture(t, 2, []runtime.Budget{
+		{Unit: "usd", Per: runtime.BudgetPerScope, ScopeID: "routing-scope", IncludeChildren: true, Max: 4},
+		{Unit: "usd", Per: runtime.BudgetPerScope, ScopeID: "routing-scope", Max: 50},
+	})
+	ctx := context.Background()
+	routingRead(t, f, func(tx storage.Tx) error {
+		sc, err := tx.Scope("other-scope")
+		if err != nil {
+			return err
+		}
+		sc.ParentID = "routing-scope"
+		return tx.PutScope(sc, sc.Revision)
+	})
+	for i, work := range []domain.ID{a, b} {
+		x, err := s.Start(ctx, work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requeue(t, f, strings.TrimPrefix(string(work), "work/"), fmt.Sprintf("below-%d", i))
+		if err = s.Observe(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SettleBudgets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := budgetsUsed(t, s, everyScope), "usd per scope: routing-scope 4 | usd per scope: routing-scope 2"; got != want {
+		t.Fatalf("used %s, want %s", got, want)
+	}
+	if _, err := s.Start(ctx, b); !errors.Is(err, runtime.ErrBudgetHeld) {
+		t.Fatalf("Work below a scope over its budget: %v", err)
+	}
+	for _, c := range []struct {
+		who    string
+		sees   func(domain.ID) bool
+		unseen bool
+	}{
+		{"everyone", everyScope, false},
+		{"routing-scope", func(id domain.ID) bool { return id == "routing-scope" }, true},
+	} {
+		budgets, err := s.Budgets(ctx, c.sees, "")
+		if err != nil || len(budgets) != 2 {
+			t.Fatalf("%s: %+v, %v", c.who, budgets, err)
+		}
+		if budgets[0].Unseen != c.unseen || budgets[1].Unseen {
+			t.Errorf("%s: unseen %v and %v", c.who, budgets[0].Unseen, budgets[1].Unseen)
+		}
+	}
+}

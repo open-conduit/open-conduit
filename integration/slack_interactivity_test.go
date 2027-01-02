@@ -197,7 +197,7 @@ func TestSlackButtonPressesOverHTTP(t *testing.T) {
 	}
 	var check inproc.CheckResult
 	for _, c := range p.x.Checks() {
-		if !c.Deep {
+		if !c.Deep && !c.Config {
 			check = c.Run(context.Background(), protocol.CheckConfig{})
 		}
 	}

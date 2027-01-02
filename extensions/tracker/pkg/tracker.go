@@ -55,7 +55,7 @@ func (p Package) base() protocol.Manifest {
 		pr.Operations = append(pr.Operations, protocol.OperationDecl{Name: op, Kind: protocol.OperationHandler})
 	}
 	pr.WorkKinds = []protocol.WorkKindDecl{{Kind: tracker.WorkKind(typ)}}
-	pr.Checks = []protocol.CheckDecl{{Name: typ}, {Name: typ + "-auth"}}
+	pr.Checks = []protocol.CheckDecl{{Name: typ}, {Name: typ + "-auth"}, {Name: typ + "-config"}}
 	pr.Playbooks = PlaybooksDir
 	return protocol.Manifest{Protocol: []int{protocol.Version}, Name: typ, Version: Version, Title: p.Title, Summary: p.Summary,
 		Command: protocol.HostRunCommand(typ), Provides: pr}

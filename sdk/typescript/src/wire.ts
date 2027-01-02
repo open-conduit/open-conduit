@@ -239,6 +239,8 @@ export const BindingResource = t.object(
     config: t.optional(t.any()),
     // In an operation's authority, the version of the resource the Work is at: a read that names none is of this one.
     snapshot: t.optional(t.string()),
+    // And what the Work's own changes to it go on, as the provider named it (a branch, say).
+    line: t.optional(t.string()),
   },
   open,
 );
@@ -425,6 +427,21 @@ export const ConfigureParams = t.object(
 );
 export type ConfigureParams = Infer<typeof ConfigureParams>;
 
+export const SandboxNeeds = t.object(
+  {
+    read: t.optional(t.array(t.string())),
+    write: t.optional(t.array(t.string())),
+    read_only: t.optional(t.array(t.string())),
+    deny: t.optional(t.array(t.string())),
+    hosts: t.optional(t.array(t.string())),
+    sockets: t.optional(t.array(t.string())),
+    terminal: t.optional(t.boolean()),
+    loopback: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SandboxNeeds = Infer<typeof SandboxNeeds>;
+
 export const ValidateParams = t.object(
   {
     kind: t.string(),
@@ -433,13 +450,17 @@ export const ValidateParams = t.object(
     secret_names: t.optional(t.array(t.string())),
     // The resource mode the binding's executor requests, for kind resource_sandbox only ("" for the config's default).
     mode: t.optional(t.string()),
-    // For kind executor_folder only: the included folder a binding comes from, and whether it has a resource.
+    // The included folder a binding comes from (kind executor_folder), and whether it has a resource (that kind and executor).
     folder: t.optional(t.string()),
     resource: t.optional(t.boolean()),
     // For kind sources only: the entry as configure would send it.
     entry: t.optional(ConfigEntry),
     // For kind sandbox only: asks what should change in a valid policy as well.
     warnings: t.optional(t.boolean()),
+    // For kind sandbox only: asks which of these a valid policy could never satisfy as well.
+    needs: t.optional(SandboxNeeds),
+    // For kind executor_needs only: the names in the binding's pass_env.
+    pass_env: t.optional(t.array(t.string())),
   },
   open,
 );
@@ -835,21 +856,6 @@ export const ResourceOwner = t.object(
   open,
 );
 export type ResourceOwner = Infer<typeof ResourceOwner>;
-
-export const SandboxNeeds = t.object(
-  {
-    read: t.optional(t.array(t.string())),
-    write: t.optional(t.array(t.string())),
-    read_only: t.optional(t.array(t.string())),
-    deny: t.optional(t.array(t.string())),
-    hosts: t.optional(t.array(t.string())),
-    sockets: t.optional(t.array(t.string())),
-    terminal: t.optional(t.boolean()),
-    loopback: t.optional(t.boolean()),
-  },
-  open,
-);
-export type SandboxNeeds = Infer<typeof SandboxNeeds>;
 
 export const SandboxLaunch = t.object(
   {
@@ -2891,6 +2897,8 @@ export const Resource = t.object(
     remade_note: t.optional(t.string()),
     // The provider's: the version of its resource this one holds.
     snapshot: t.optional(t.string()),
+    // The provider's: what the Work's own changes to it go on.
+    line: t.optional(t.string()),
     // The host's: the version the Work's last turn started with, when that was another.
     moved_from: t.optional(t.string()),
     // The newest version upstream, from a provider that has just been there or found out by the host.
@@ -3365,6 +3373,10 @@ export const ValidateResult = t.object(
     probe: t.optional(VersionProbe),
     needs: t.optional(SandboxNeeds),
     config: t.optional(t.any()),
+    // For kind sandbox, when asked with needs: those the policy could never satisfy.
+    shortfall: t.optional(t.array(t.string())),
+    // What refuses the object by rules added later alone (ConfigDiagnostic.later).
+    later_refusals: t.optional(t.array(ConfigDiagnostic)),
   },
   open,
 );
@@ -3608,6 +3620,8 @@ export const ExtensionDecl = t.object(
     ingress: t.optional(t.boolean()),
     // It says which sources an entry declares before it is configured (validate kind sources).
     sources: t.optional(t.boolean()),
+    // The connection type every entry of the type needs.
+    connection: t.optional(t.string()),
     // The config fields whose values the extension can list (choice.list).
     choices: t.optional(t.array(t.string())),
   },
@@ -3692,6 +3706,8 @@ export const CheckDecl = t.object(
     name: t.string(),
     // Deep checks run only on doctor --deep, so they may be slow or call out.
     deep: t.optional(t.boolean()),
+    // Reads nothing but the configuration, so config check runs it too.
+    config: t.optional(t.boolean()),
   },
   open,
 );
@@ -3732,6 +3748,8 @@ export const SecretSchemeDecl = t.object(
     summary: t.optional(t.string()),
     // The package also stores values of the scheme (secret.store and secret.delete).
     writable: t.optional(t.boolean()),
+    // validate (kind secret_store) checks the store's config.
+    store_config: t.optional(t.boolean()),
   },
   open,
 );

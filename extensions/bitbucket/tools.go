@@ -207,7 +207,7 @@ func decode(data json.RawMessage, v any) error {
 }
 
 // branch is the Work's branch, as the tracker names it to its agent.
-func (b *bound) branch() string { return tracker.Branch(b.work) }
+func (b *bound) branch() string { return tracker.Branch(b.a, b.work) }
 
 func (b *bound) ref() string {
 	if b.issue == "" {

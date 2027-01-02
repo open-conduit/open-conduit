@@ -65,7 +65,14 @@ To work other people's issues too, name their kinds in the entry's `admit`, for 
 
 To start one that wasn't, or start one again after its work ended, claim it by hand: `open-conduit claim ENG-12`. That skips the checks on its labels, its status and who wrote it, so read an outsider's issue before you claim it.
 
-To split a team's or project's issues between scopes, give each scope's route a `match` on labels, status, title, team, project, priority, assignee, components or Jira custom fields (`fields` on the entry names the custom fields routes can match). Keep the matches from overlapping.
+To split a team's or project's issues between scopes, give each scope's route a `match`, for example `{"match": {"team": ["ENG"], "priority": ["High", "Urgent"]}}`. Every attribute it names must have one of its values. Keep the matches from overlapping. Besides `labels`, `status` and `title`, a match takes:
+
+| Service | Attributes |
+| --- | --- |
+| Linear | `team`, `project`, `priority`, `assignee`, `creator`, `statetype`, `cycle`, `estimate`, `parent` |
+| Jira | `project`, `issuetype`, `priority`, `assignee`, `components`, `fixversions`, `parent`, and any field the entry's `fields` lists by its ID, such as `customfield_10010` |
+
+Any other name is refused. `config check` warns when a match needs a field, a team or a project that no entry of the scope reads.
 
 ### Whose pull requests and review comments count
 
@@ -90,9 +97,23 @@ On GitHub, the `github` entry's [`admit`](../github/#whose-comments-the-agent-he
 4. To move the issue through your workflow as well, set the entry's `transitions`, mapping each state (`claimed`, `building`, `review`, `help`, `done`, `finished`) to the status to move it to, for example `{"claimed": "In Progress", "review": "In Review"}`. A state you leave out leaves the status alone. So does an issue someone has closed: it stays as they left it unless it is reopened. If you map `review` to a status that closes the issue, the agent stays on the closed issue and still answers comments there.
 5. When the pull request merges and the issue is still open, the agent stays on it and hears its comments until someone closes it. If `transitions` maps `finished`, the agent finishes at the merge instead, which moves the issue to that status. An issue still open after that gets one comment saying that no agent is listening any more.
 
-When a run fails and nothing is due to try it again, the issue moves to the status `transitions` gives for `help`, if any, and gets one comment: "I stopped before I finished this, and I won't try again by myself. Someone who runs me can see why. To have me try again, comment here." It never says what failed. Fix the cause and comment on the issue: a comment from anyone whose issues would be picked up starts it again, and one from an agent or an app doesn't. You can also [retry the Work](../../guides/operating/). To use words of your own, set the entry's `failure_comment`, for example `{"text": "I'm stuck. Ask in #web."}`, which replaces the whole comment. `{"disabled": true}` leaves no comment. An agent whose key isn't stored yet hasn't stopped: one comment names the missing secret as your config does, and it starts by itself once the key is there.
+When a run fails and nothing is due to try it again, the issue moves to the status `transitions` gives for `help`, if any, and gets one comment: "I stopped before I finished this, and I won't try again by myself. Someone who runs me can see why. To have me try again, comment here." It never says what failed. Fix the cause and comment on the issue: a comment from anyone whose issues would be picked up starts it again, and one from an agent or an app doesn't. You can also [retry the Work](../../guides/operating/). To use words of your own, set the entry's `failure_comment`, for example `{"text": "I'm stuck. Ask in #web."}`, which replaces the whole comment. `reasons` gives other words by the failure's [reason code](../../architecture/execution-scheduling/#outcomes-handoff-and-retry), for example `{"text": "I'm stuck. Ask in #web.", "reasons": {"auth": "The model key was refused. Ask in #platform."}}`. `{"disabled": true}` leaves no comment. An agent whose key isn't stored yet hasn't stopped: one comment names the missing secret as your config does, or says what `reasons` has for `secret_unavailable`, and it starts by itself once the key is there.
 
 An agent can park its issue until a time comes with the toolbelt's `wait`. Waiting on another issue or pull request, and holding a new issue until something happens, are GitHub-only for now.
+
+## Issues from other work
+
+Work that no Linear or Jira issue started, such as a Slack thread, a scheduled job or a GitHub issue, can use the tracker too. Grant its binding the operations it needs: `linear.issue.list`, `linear.issue.view`, `linear.issue.comment` and `linear.issue.create`, or the same with `jira`. It names the issue it means with `key`, and uses the tracker of its own scope.
+
+To use another scope's tracker, the agent names that scope with `project`. The scope the agent runs in must allow it, in its `authorization`: `file_scopes` to open issues there, comment on them and read them, or `read_scopes` only to read them. It needs no Linear or Jira entry or connection of its own, because the call uses the other scope's:
+
+```json
+"authorization": {"connections": [], "operations": ["linear.issue.list", "linear.issue.create"], "read_scopes": [], "file_scopes": ["web"]}
+```
+
+An issue an agent opens is picked up like one of your team's, by the [rules above](#what-gets-picked-up) in the scope it was opened in. A comment an agent leaves on an issue another agent is working on reaches that agent.
+
+In a scope with several entries of one tracker, listing and opening issues use the first by name, or the issue's own entry for work that has an issue.
 
 ## Webhooks
 

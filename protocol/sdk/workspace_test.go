@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -181,6 +182,30 @@ func TestSandboxConfigWarnings(t *testing.T) {
 	}
 }
 
+type shortSandbox struct{ extension.SandboxProvider }
+
+func (shortSandbox) SandboxShortfall(_ json.RawMessage, needs extension.SandboxNeeds) []string {
+	return []string{"host " + needs.Hosts[0]}
+}
+
+// TestSandboxShortfall: validate with kind sandbox and needs answers which of
+// them the policy could never satisfy, and a provider that doesn't say answers
+// none (the negative control).
+func TestSandboxShortfall(t *testing.T) {
+	host, _, _ := serve(t, &sdk.Extension{Manifest: manifest(),
+		Sandboxes: map[string]extension.SandboxProvider{"short": shortSandbox{}, "plain": struct{ extension.SandboxProvider }{}}})
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for typ, want := range map[string][]string{"short": {"host a.example"}, "plain": nil} {
+		var out protocol.ValidateResult
+		if err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateSandbox, Type: typ, Config: json.RawMessage(`{}`), Needs: &protocol.SandboxNeeds{Hosts: []string{"a.example"}}}, &out); err != nil || !slices.Equal(out.Shortfall, want) {
+			t.Errorf("%s: %q (%v), want %q", typ, out.Shortfall, err, want)
+		}
+	}
+}
+
 // folderExecutor adapts a binding config to its folder; only that is called.
 type folderExecutor struct{ extension.Executor }
 
@@ -255,6 +280,17 @@ func (needingExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
 	return extension.SandboxNeeds{Write: []string{"{workspace}"}, Hosts: []string{string(raw)}}
 }
 
+// passedExecutor needs the host too, unless the binding passes a variable.
+type passedExecutor struct{ needingExecutor }
+
+func (x passedExecutor) LaunchNeedsPassing(raw json.RawMessage, passEnv []string) extension.SandboxNeeds {
+	needs := x.LaunchNeeds(raw)
+	if len(passEnv) > 0 {
+		needs.Hosts = nil
+	}
+	return needs
+}
+
 // TestExecutorNeeds: validate's executor_needs kind answers with what every
 // confined launch of a binding config needs (extension.LaunchNeeder) and
 // never reaches Validate. An executor without the interface answers none
@@ -262,7 +298,7 @@ func (needingExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
 func TestExecutorNeeds(t *testing.T) {
 	validated := false
 	ext := &sdk.Extension{Manifest: manifest(),
-		Executors: map[string]extension.Executor{"needing": needingExecutor{}, "plain": struct{ extension.Executor }{}},
+		Executors: map[string]extension.Executor{"needing": needingExecutor{}, "passed": passedExecutor{}, "plain": struct{ extension.Executor }{}},
 		Validate: func(context.Context, protocol.ValidateParams) error {
 			validated = true
 			return errors.New("not for this kind")
@@ -273,14 +309,23 @@ func TestExecutorNeeds(t *testing.T) {
 	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	needs := func(typ string) (*protocol.SandboxNeeds, error) {
+	needs := func(typ string, passEnv ...string) (*protocol.SandboxNeeds, error) {
 		t.Helper()
 		var out protocol.ValidateResult
-		err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: typ, Config: json.RawMessage(`"api.example.com"`)}, &out)
+		err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: typ, Config: json.RawMessage(`"api.example.com"`), PassEnv: passEnv}, &out)
 		return out.Needs, err
 	}
 	if n, err := needs("needing"); err != nil || n == nil || !slices.Equal(n.Hosts, []string{`"api.example.com"`}) || !slices.Equal(n.Write, []string{"{workspace}"}) {
 		t.Fatalf("needs %+v: %v", n, err)
+	}
+	if n, err := needs("passed", "API_HOST"); err != nil || n == nil || len(n.Hosts) != 0 || len(n.Write) != 1 {
+		t.Fatalf("needs with a variable passed %+v: %v", n, err)
+	}
+	// An executor that doesn't go by pass_env answers as before.
+	for typ, pass := range map[string][]string{"passed": nil, "needing": {"API_HOST"}} {
+		if n, err := needs(typ, pass...); err != nil || n == nil || len(n.Hosts) != 1 {
+			t.Fatalf("%s passing %v needs %+v: %v", typ, pass, n, err)
+		}
 	}
 	if n, err := needs("plain"); err != nil || n != nil {
 		t.Fatalf("an executor without LaunchNeeder needs %+v: %v", n, err)
@@ -365,5 +410,34 @@ func TestEntrySources(t *testing.T) {
 		if got, err := ask(c.typ, c.e); protocol.ErrorCode(err) != protocol.CodeInvalid {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
+	}
+}
+
+// A refusal only by rules added later is an answer, with what else the host
+// asks of a valid object, since a config applied before them still loads. One
+// by any other rule is an error, whatever later rules it breaks as well.
+func TestLaterRefusalsAreAnswered(t *testing.T) {
+	ext := &sdk.Extension{Manifest: manifest()}
+	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
+		ce := &extension.ConfigError{}
+		ce.AddLater("/old", "old_rule", "this was accepted once")
+		if strings.Contains(string(p.Config), "bad") {
+			ce.Add("/bad", "bad_value", "this never was")
+		}
+		return ce.Err()
+	}
+	ext.Bindings = func(protocol.ValidateParams) []string { return []string{"b"} }
+	host, _, _ := serve(t, ext)
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var out protocol.ValidateResult
+	if err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExtension, Type: "acme", Config: json.RawMessage(`{}`)}, &out); err != nil ||
+		!slices.Equal(out.LaterRefusals, []protocol.ConfigDiagnostic{{Path: "/old", Code: "old_rule", Message: "this was accepted once"}}) || !slices.Equal(out.Bindings, []string{"b"}) {
+		t.Errorf("later rules alone: %+v %v", out, err)
+	}
+	if err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExtension, Type: "acme", Config: json.RawMessage(`{"bad":1}`)}, nil); protocol.ErrorCode(err) != protocol.CodeInvalid {
+		t.Errorf("another rule as well: %v", err)
 	}
 }

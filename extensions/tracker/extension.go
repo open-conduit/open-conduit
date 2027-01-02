@@ -52,6 +52,8 @@ type Kind struct {
 	ConnectionFields, EntryFields []protocol.FieldDecl
 	// Authors are the service's kinds of author, which admit.authors names.
 	Authors AuthorKinds
+	// Attributes are the service's issues' own, which a route's match names.
+	Attributes Attributes
 	// RefFor is how a pull request's body refers to the issue so that the
 	// service links the two (and maybe closes the issue).
 	RefFor func(key string) string
@@ -129,8 +131,8 @@ func (x *Extension) SetupFlow() extension.Setup { return x.k.Setup }
 func (x *Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateConnection, Type: x.k.Type, Validate: func(c json.RawMessage, _ []string) error { return x.k.ValidateConnection(c) }, Fields: x.k.ConnectionFields},
-		{Kind: protocol.ValidateExtension, Type: x.k.Type, Ingress: true, Validate: x.k.ValidateExtension, Sources: x.entrySources, Fields: append(EntryFields(x.k.Authors), x.k.EntryFields...)},
-		{Kind: protocol.ValidateRoute, Type: x.k.Type, Validate: func(c json.RawMessage, _ []string) error { return ValidateRoute(c) }, Fields: RouteFields()},
+		{Kind: protocol.ValidateExtension, Type: x.k.Type, Connection: x.k.Type, Ingress: true, Validate: x.k.ValidateExtension, Sources: x.entrySources, Fields: append(EntryFields(x.k.Authors), x.k.EntryFields...)},
+		{Kind: protocol.ValidateRoute, Type: x.k.Type, Validate: func(c json.RawMessage, _ []string) error { return x.k.ValidateRoute(c) }, Fields: RouteFields(x.k.Attributes)},
 	}
 }
 
@@ -139,7 +141,7 @@ func (x *Extension) Operations() []string { return Operations(x.k.Type) }
 func (x *Extension) Declarations() []extension.Operation { return Declared(x.k.Type) }
 
 func (x *Extension) Routes() map[string]extension.RouteHandler {
-	return map[string]extension.RouteHandler{x.k.Type: Route{Type: x.k.Type, Authors: x.k.Authors, RefFor: x.k.RefFor}}
+	return map[string]extension.RouteHandler{x.k.Type: Route{Type: x.k.Type, Authors: x.k.Authors, Attributes: x.k.Attributes, RefFor: x.k.RefFor}}
 }
 
 // Playbooks are the tracker playbooks every tracker shares.
@@ -147,7 +149,13 @@ func (x *Extension) Playbooks() map[string]string { return playbooks.All() }
 
 func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	x.h = h
-	tools, err := NewTools(ToolsOptions{Type: x.k.Type, Store: h.Store, Sources: x.toolSources, Now: x.now, Opened: h.OpenedInTx})
+	may := func(kind string) func(from, to domain.ID) error {
+		if h.Authorize == nil {
+			return nil
+		}
+		return func(from, to domain.ID) error { return h.Authorize(kind, from, to) }
+	}
+	tools, err := NewTools(ToolsOptions{Type: x.k.Type, Store: h.Store, Sources: x.toolSources, Now: x.now, MayRead: may("read"), MayFile: may("file"), Opened: h.OpenedInTx})
 	if err != nil {
 		return err
 	}
@@ -544,7 +552,7 @@ type paused interface {
 }
 
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Run: x.check}, {Deep: true, Run: x.authCheck}}
+	return []inproc.Check{{Run: x.check}, {Deep: true, Run: x.authCheck}, inproc.ConfigCheck(x.review)}
 }
 
 // check reports registration, rate-limit, projection and webhook state per

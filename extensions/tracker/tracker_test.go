@@ -242,7 +242,7 @@ func TestGenerationAndKeys(t *testing.T) {
 
 func TestConfigAndRouteValidation(t *testing.T) {
 	for _, bad := range []string{`{"match":{"Bad Name":["x"]}}`, `{"match":{"team":[]}}`, `{"match":{"team":[" "]}}`, `{"other":1}`} {
-		if ValidateRoute(json.RawMessage(bad)) == nil {
+		if (Kind{Type: "linear", Attributes: Attributes{Own: []string{"team"}}}).ValidateRoute(json.RawMessage(bad)) == nil {
 			t.Errorf("route %s accepted", bad)
 		}
 	}
@@ -264,6 +264,14 @@ func TestConfigAndRouteValidation(t *testing.T) {
 		c = Common{Namespace: "linear/eng", Scope: "eng", FailureComment: FailureComment{Text: text}}
 		if s, err := settings(c); (err == nil) != ok || ok && s.FailureComment.Text != text {
 			t.Errorf("failure_comment of %d bytes: %+v %v", len(text), s.FailureComment, err)
+		}
+	}
+	for reason, ok := range map[string]bool{"auth=The key was refused.": true, "secret_unavailable=Ask Ada.": true, "Not a code=Ask Ada.": false, "auth= ": false} {
+		code, text, _ := strings.Cut(reason, "=")
+		c = Common{Namespace: "linear/eng", Scope: "eng", FailureComment: FailureComment{Reasons: map[string]string{code: text}}}
+		_, err := settings(c)
+		if d := extension.ConfigDiagnostics(err); (err == nil) != ok || !ok && d[0].Path != extension.ConfigPointer("failure_comment", "reasons", code) {
+			t.Errorf("failure_comment.reasons %q: %v", reason, err)
 		}
 	}
 }

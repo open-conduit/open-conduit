@@ -553,6 +553,35 @@ func TestReconcileAtSite(t *testing.T) {
 	}
 }
 
+// With retain_failed_seconds 0 a failed Work's clone at a site goes at once, but
+// one with commits no remote has is still kept a day.
+func TestFailedRunIsNotKeptAtSite(t *testing.T) {
+	f := newSiteFixture(t)
+	c := repoCfg(f.origin, map[string]any{"retain_failed_seconds": 0})
+	clean, err := f.acquireAt("ssh/one", owner("W1", "x1"), c, extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpushed, err := f.acquireAt("ssh/one", owner("W2", "y1"), c, extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, unpushed.Dir, "work.txt", "x")
+	runGit(t, unpushed.Dir, "add", "work.txt")
+	runGit(t, unpushed.Dir, "commit", "-qm", "unpushed")
+	failed := extension.ResourceOwnerStatus{Known: true, ExecutionDone: true, WorkDone: true}
+	f.set("x1", failed)
+	f.set("y1", failed)
+	f.reconcile()
+	if f.reconcile(); exists(clean.Dir) || !exists(unpushed.Dir) {
+		t.Fatalf("after the runs: clean %v, unpushed %v", exists(clean.Dir), exists(unpushed.Dir))
+	}
+	f.advance(25 * time.Hour)
+	if report := f.reconcile(); exists(unpushed.Dir) || report.Removed != 1 {
+		t.Fatalf("a day later: %+v", report)
+	}
+}
+
 // A Work placed at another site gets a new clone there. The one it had
 // is removed when it holds nothing a remote lacks; otherwise it keeps a
 // lease of its own, which Reconcile reports and removes as any workspace

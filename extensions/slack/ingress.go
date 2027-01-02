@@ -396,7 +396,7 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 func (g *Ingress) learnForeign(ctx, reading context.Context, channel string, o extension.Observation) error {
 	s := g.Settings()
 	var p MessagePayload
-	if g.o.Recorded == nil || g.o.Unowned == nil || g.o.Foreign == nil || json.Unmarshal(o.Event.Data.Data, &p) != nil || !s.Starts(o.Event, p) {
+	if g.o.Recorded == nil || g.o.Unowned == nil || g.o.Foreign == nil || json.Unmarshal(o.Event.Data.Data, &p) != nil || !s.mayStart(o.Event, p) {
 		return nil
 	}
 	was, recorded := g.o.Recorded(channel, p.Thread)
@@ -693,7 +693,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	}
 	snap := extension.Snapshot{ScanID: scanID, Checkpoint: scanID, Observations: dedupe(b.obs), NextCursor: next, Complete: done, Unread: b.unread}
 	// History holds everyone who wrote in the window; only those whose
-	// message may start Work now are worth a call.
+	// message may start Work now, by the entry's own start, are worth a call.
 	s := g.Settings()
 	g.learnNames(ctx, snap.Observations, func(e domain.Event, p MessagePayload) bool { return s.Starts(e, p) || s.Reopens(e, p) })
 	g.mu.Lock()
@@ -1207,8 +1207,9 @@ func (g *Ingress) readThread(ctx context.Context, scanID, channel, thread string
 	return r.messages, r.err
 }
 
-// asks reports whether an observation is a person's message the start
-// policy asks for (Settings.asks), whatever its age.
+// asks reports whether an observation is a person's message the entry's own
+// start policy asks for (Settings.asks), whatever its age. It counts threads
+// for doctor, which a route's start leaves as the entry has them.
 func (g *Ingress) asks(o extension.Observation) bool {
 	if o.Event.Type != TypeMessageHuman {
 		return false

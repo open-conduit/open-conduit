@@ -29,7 +29,7 @@ An agent working a GitHub issue or a Slack thread sometimes needs a person's dec
       },
       "extensions": [
         {"name": "decisions", "type": "human", "secret_names": [],
-         "config": {"responders": ["operator:local"], "surfaces": ["tui"]}}
+         "config": {"responders": ["operator:local"]}}
       ],
       "routes": [],
       "bindings": [
@@ -49,7 +49,7 @@ In practice the `human` entry sits in the same scope as your GitHub or Slack age
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `responders` | `["operator:local"]` | Who may answer, each `kind:id`: `operator:local` is you at the TUI or CLI, `github:<login>` is a GitHub user answering in a comment (see [Answering from GitHub](#answering-from-github)), and `slack:<user id>` is a Slack user pressing a button (see [Answering from Slack](#answering-from-slack)). A bare kind, such as `github`, is anyone of that kind. An answer from anyone else is refused. |
-| `surfaces` | `["tui"]` | Where the question is shown. The TUI is the only surface so far. |
+| `surfaces` | | Does nothing, and can be removed. |
 | `gates` | none | Operations that need a person's approval before they run (see [Approval gates](#approval-gates)). |
 
 A scope can have several `human` entries, such as one it inherits and one of its own: see [Several entries in one scope](#several-entries-in-one-scope).
@@ -83,7 +83,7 @@ Only the entry's **answer** action counts, and only while the question is open a
 | `kinds` | none | Work kinds, such as `github.issue`, or a prefix ending in `.*`, such as `github.*`. Work of a named kind waits for a person's approval before it first starts. `open-conduit config check` warns about one that matches nothing. See [Approving a start](#approving-a-start). |
 | `for_bindings` | none | Binding names. With it, the gate holds its `operations` only when a run on one of these bindings calls them; calls from the scope's other bindings go through without approval. See [Gating one agent](#gating-one-agent). |
 | `input` | none | Top-level fields of the call's input, each with the JSON value it must have, such as `{"role": "write"}`. With it, the gate holds its `operations` only when the input has every one of those fields with exactly that value; any other call goes through without approval. See [Gating some inputs](#gating-some-inputs). |
-| `bindings` | none | Binding names. Work whose first attempt would run on a named binding waits for approval before it starts. |
+| `bindings` | none | Binding names. Work whose first attempt would run on a named binding waits for approval before it starts. It doesn't narrow `operations`; `for_bindings` does. |
 | `responders` | the entry's | Who may approve or refuse. |
 | `timeout` | `24h` | How long a request waits for an answer, from `1m` to `8760h`. With no answer by then, the call is refused, unless the gate escalates. An approval also holds only this long. |
 | `valid_for` | none | A duration from `1m` to `24h`. With it, an approval is a grant: once the approved call goes through, the same call (the same operation and input) from the same Work passes without asking until `valid_for` has passed. See [Approving for a while](#approving-for-a-while). |

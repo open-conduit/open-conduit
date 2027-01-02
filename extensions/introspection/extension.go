@@ -51,9 +51,9 @@ type Extension struct {
 	tools    *Tools
 	exporter *Exporter
 	watcher  HostWatcher
-	// telemetry is whether an enabled entry turns telemetry on, for the
-	// exporter's pipeline goroutine.
-	telemetry atomic.Bool
+	// telemetry are the enabled scopes whose entry turns telemetry on, for
+	// the exporter's pipeline goroutine.
+	telemetry atomic.Pointer[map[domain.ID]bool]
 
 	mu         sync.Mutex
 	configured bool
@@ -68,8 +68,22 @@ type Extension struct {
 // New returns the extension, unstarted.
 func New() *Extension {
 	x := &Extension{codes: map[string]string{}}
-	x.exporter = &Exporter{Sink: hostSink{x}, Enabled: x.telemetry.Load}
+	x.exporter = &Exporter{Sink: hostSink{x}, Enabled: x.telemeters}
 	return x
+}
+
+// telemeters reports whether the scope's entry turns telemetry on. What
+// belongs to no scope, such as a reading of the machine, is captured when any
+// entry does.
+func (x *Extension) telemeters(scope domain.ID) bool {
+	on := x.telemetry.Load()
+	if on == nil {
+		return false
+	}
+	if scope == "" {
+		return len(*on) > 0
+	}
+	return (*on)[scope]
 }
 
 var (
@@ -141,11 +155,13 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 // apply), as the minute-paced task does between generations.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	enabled, disabled := byScope(p.Entries), byScope(p.Disabled)
-	telemetry := false
-	for _, c := range enabled {
-		telemetry = telemetry || c.Telemetry
+	telemetry := map[domain.ID]bool{}
+	for scope, c := range enabled {
+		if c.Telemetry {
+			telemetry[scope] = true
+		}
 	}
-	x.telemetry.Store(telemetry)
+	x.telemetry.Store(&telemetry)
 	x.mu.Lock()
 	x.configured, x.enabled, x.disabled, x.force = true, enabled, disabled, true
 	x.mu.Unlock()
@@ -384,7 +400,7 @@ func (x *Extension) hostWatch(ctx context.Context) error {
 		return nil
 	}
 	at := x.host.Now()
-	telemetry := x.telemetry.Load()
+	telemetry := x.telemeters("")
 	if telemetry {
 		_ = x.exporter.Sink.Capture(ctx, "", EventHostMetrics, at, HostProps(sample))
 	}
@@ -422,9 +438,10 @@ func (x *Extension) hostWatch(ctx context.Context) error {
 	return nil
 }
 
-// Checks reports each entry's features for doctor.
+// Checks reports each entry's features for doctor, and what the configuration
+// says and can't do.
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Run: x.check}}
+	return []inproc.Check{{Run: x.check}, inproc.ConfigCheck(reviewConfig)}
 }
 
 // check reports each entry's features: the sweep/triage schedules with

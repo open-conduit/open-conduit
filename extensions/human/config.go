@@ -45,8 +45,8 @@ type Config struct {
 	// caller identity) or a bare kind for any caller of that kind. Default
 	// ["operator:local"].
 	Responders []string `json:"responders,omitempty"`
-	// Surfaces are where each ask is shown. Default ["tui"], the only
-	// surface so far.
+	// Surfaces does nothing. It has one value, ["tui"], and where an ask is
+	// shown isn't decided by it. Configs that have it are still read.
 	Surfaces []string `json:"surfaces,omitempty"`
 	// Gates are operations that need a person's approval before they run,
 	// whoever calls them (see Gate), and Work that needs it before it first

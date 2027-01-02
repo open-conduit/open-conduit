@@ -1155,7 +1155,7 @@ func (d *daemon) checks() []func(context.Context) runtime.Check {
 		status, code, detail := d.pipeline.Health()
 		return runtime.Check{Name: "telemetry", Status: status, Code: code, Detail: detail}
 	}
-	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.memoryCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck, d.referenceCheck, d.sandboxCheck, d.toolbeltCheck)
+	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.memoryCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck, d.referenceCheck, d.budgetsCheck, d.sandboxCheck, d.toolbeltCheck)
 	if d.policy != nil {
 		checks = append(checks, d.policyCheck)
 	}
@@ -1169,7 +1169,7 @@ func (d *daemon) checks() []func(context.Context) runtime.Check {
 func budgets(in []config.Budget) []runtime.Budget {
 	out := make([]runtime.Budget, 0, len(in))
 	for _, b := range in {
-		out = append(out, runtime.Budget{Unit: b.Unit, Per: b.Per, Period: b.Period, ScopeID: domain.ID(b.Scope), Person: b.Person, Max: b.Max, WarnAt: b.WarnAt, PinnedMax: b.PinnedMax})
+		out = append(out, runtime.Budget{Unit: b.Unit, Per: b.Per, Period: b.Period, ScopeID: domain.ID(b.Scope), Person: b.Person, Binding: b.Binding, IncludeChildren: b.IncludeChildren, Max: b.Max, WarnAt: b.WarnAt, PinnedMax: b.PinnedMax})
 	}
 	return out
 }

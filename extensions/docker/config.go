@@ -32,6 +32,11 @@ func ParseConfig(raw json.RawMessage) (extension.ContainerConfig, Settings, erro
 	} else if !contextPattern.MatchString(s.Context) {
 		ce.Add("/provider/context", "invalid_context", "provider.context must be the name of a Docker CLI context, as docker context ls lists them")
 	}
+	if cfg.Limits.Memory != "" {
+		if _, err := extension.ParseMemory(cfg.Limits.Memory); err != nil {
+			ce.AddLater("/limits/memory", "invalid_memory", "limits.memory must be a memory size, such as 512m or 4g")
+		}
+	}
 	if err := ce.Err(); err != nil {
 		return extension.ContainerConfig{}, Settings{}, err
 	}

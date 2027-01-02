@@ -825,11 +825,13 @@ type Authority struct {
 
 // BindingResource is a binding's workspace resource: its provider and that
 // provider's config, passed on unread, and in an operation's authority the
-// version the Work is at (extension.BindingResource).
+// version the Work is at and the line its changes go on
+// (extension.BindingResource).
 type BindingResource struct {
 	Provider string          `json:"provider"`
 	Config   json.RawMessage `json:"config,omitempty"`
 	Snapshot string          `json:"snapshot,omitempty"`
+	Line     string          `json:"line,omitempty"`
 }
 
 // FromBindingResource is r on the wire, nil for nil.
@@ -837,7 +839,7 @@ func FromBindingResource(r *extension.BindingResource) *BindingResource {
 	if r == nil {
 		return nil
 	}
-	return &BindingResource{Provider: r.Provider, Config: r.Config, Snapshot: r.Snapshot}
+	return &BindingResource{Provider: r.Provider, Config: r.Config, Snapshot: r.Snapshot, Line: r.Line}
 }
 
 // Extension is r as the extension contract has it, nil for nil.
@@ -845,7 +847,7 @@ func (r *BindingResource) Extension() *extension.BindingResource {
 	if r == nil {
 		return nil
 	}
-	return &extension.BindingResource{Provider: r.Provider, Config: r.Config, Snapshot: r.Snapshot}
+	return &extension.BindingResource{Provider: r.Provider, Config: r.Config, Snapshot: r.Snapshot, Line: r.Line}
 }
 
 // WorkKind is one kind of child Work an execution may ask for, and what to
@@ -1181,6 +1183,9 @@ type Resource struct {
 	// that was another (extension.Resource.Snapshot and MovedFrom).
 	Snapshot  string `json:"snapshot,omitempty"`
 	MovedFrom string `json:"moved_from,omitempty"`
+	// Line is the provider's, what the Work's own changes go on
+	// (extension.Resource.Line).
+	Line string `json:"line,omitempty"`
 	// Latest is the newest version upstream, from a provider that has just
 	// been there or found out by the host; LatestTold the host's, that the
 	// Work's earlier turns were told of it (extension.Resource.Latest and
@@ -1199,7 +1204,7 @@ type Resource struct {
 }
 
 func FromResource(r extension.Resource) Resource {
-	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem, Unread: r.Unread}
+	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, Line: r.Line, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem, Unread: r.Unread}
 	if r.Sandbox != nil {
 		n := FromSandboxNeeds(*r.Sandbox)
 		out.Sandbox = &n
@@ -1207,7 +1212,7 @@ func FromResource(r extension.Resource) Resource {
 	return out
 }
 func (r Resource) Extension() extension.Resource {
-	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem, Unread: r.Unread}
+	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, Line: r.Line, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem, Unread: r.Unread}
 	if r.Sandbox != nil {
 		n := r.Sandbox.Extension()
 		out.Sandbox = &n

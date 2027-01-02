@@ -18,7 +18,7 @@ What a job runs is the binding of the `schedule` route that selects it.
   "namespace": "schedule/eng", "scope": "eng", "webhook_secret": "hook",
   "jobs": [
     {"name": "report", "cron": "0 9,13,18 * * *", "time_zone": "Europe/London"},
-    {"name": "refresh", "at": ["05:17"]},
+    {"name": "refresh", "at": ["05:17"], "time_zone": "Europe/London"},
     {"name": "tick", "every_minutes": 60},
     {"name": "post", "on": {"events": ["push"], "branches": ["main"], "paths": ["data/reels/*.json", "!data/reels/posted.json"]}},
     {"name": "red-main", "on": {"events": ["check_suite.completed"], "branches": ["main"], "conclusions": ["failure", "timed_out"]}},
@@ -31,7 +31,7 @@ What a job runs is the binding of the `schedule` route that selects it.
   Don't change it while they have any.
 - **`cron`** is a standard five-field cron, read in `time_zone` (UTC by default).
   An interval goes in `every_minutes`, not `@every`.
-- **`at`** lists UTC times of day.
+- **`at`** lists times of day, read in `time_zone` (UTC by default).
 - **`on.events`** names code-host events, optionally with an action, such as `release.published`.
 - **`on.branches` and `on.paths`** follow GitHub Actions' pattern rules: `*` within a folder, `**` across folders, `!` to take a match back.
 - **`on.conclusions`** limits finished check suites and runs to those ending one of these ways.

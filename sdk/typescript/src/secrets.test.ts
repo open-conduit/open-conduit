@@ -14,6 +14,7 @@ import {
   validSecretCode,
 } from "./errors.ts";
 import { extension } from "./extension.ts";
+import { t as types } from "./schema.ts";
 import { testHost, type TestSecretProvider } from "./testing.ts";
 
 const scheme = "acme-vault";
@@ -123,6 +124,24 @@ test("a secret scheme is declared in the manifest, writable with store and delet
     }),
   );
   assert.throws(() => readOnly.secretScheme(scheme, { serve: () => "v" }));
+});
+
+test("a scheme's store config is checked before a value is stored", async (t) => {
+  const ext = extension("acme", { version: "0.1.0" }).secretScheme(scheme, {
+    serve: () => "v",
+    store: () => "ref",
+    delete: () => {},
+    storeConfig: types.object({ prefix: types.optional(types.string()) }),
+  });
+  assert.deepEqual(ext.manifest.provides.secret_schemes, [
+    { scheme, writable: true, store_config: true },
+  ]);
+  const host = await testHost(ext);
+  t.after(() => host.close());
+  const check = (config: unknown) =>
+    host.call("validate", { kind: "secret_store", type: scheme, config });
+  await check({ prefix: "prod/" });
+  await assert.rejects(check({ prefix: 1 }));
 });
 
 for (const [name, check] of Object.entries(writerCases))

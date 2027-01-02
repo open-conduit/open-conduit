@@ -54,7 +54,7 @@ All of these are optional and go in the binding's `config`:
 | `deny` | Rules for what the agent may never do, such as `["command(git push)"]`, whatever the `permission_mode`. |
 | `binary` | The Antigravity CLI, if it isn't `agy` on the daemon's `PATH`. |
 | `extra_args` | More `agy` arguments, such as `["--add-dir", "/srv/docs"]`. |
-| `timeout_seconds` | The longest a turn may run. |
+| `timeout_seconds` | Ends a turn sooner than the binding's own `timeout_seconds`, beside `config`, which is the setting for how long a turn may run (an hour by default). |
 | `handoff_minutes`, `cold_turns` | As for Claude Code: a turn more than `handoff_minutes` (55) after the last starts a new conversation from the agent's handoff note, unless `cold_turns` is `resume`. |
 | `handoff_tokens` | Once a turn ends with more context than this, the next turn starts a new conversation from the agent's handoff note instead of resuming (default 200000; 0 always resumes). |
 

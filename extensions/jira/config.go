@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -105,6 +106,32 @@ type Settings struct {
 	JQL      string
 	Fields   []string
 }
+
+// attributes are what Client.issue gives an issue, and what an entry's fields
+// add to it.
+func attributes() tracker.Attributes {
+	return tracker.Attributes{Key: "project", Own: []string{"project", "issuetype", "priority", "assignee", "parent", "components", "fixversions"},
+		Field: func(name string) bool { return customField.MatchString(name) || slices.Contains(systemFields, name) },
+		Reads: func(entry json.RawMessage) (keys, fields []string) {
+			var c struct{ Projects, Fields []string }
+			if json.Unmarshal(entry, &c) != nil {
+				return nil, nil
+			}
+			keys, _ = tracker.SplitKeys(c.Projects, projectPattern)
+			for _, f := range c.Fields {
+				fields = append(fields, strings.ToLower(f))
+			}
+			return keys, fields
+		}}
+}
+
+var customField = regexp.MustCompile(`^customfield_[0-9]+$`)
+
+// systemFields are the ids of Jira's own fields, in lower case, that an entry
+// can list and whose values a route can match.
+var systemFields = []string{"aggregatetimeestimate", "aggregatetimeoriginalestimate", "aggregatetimespent", "created", "creator", "description",
+	"duedate", "environment", "lastviewed", "reporter", "resolution", "resolutiondate", "security", "statuscategory", "statuscategorychangedate",
+	"subtasks", "summary", "timeestimate", "timeoriginalestimate", "timespent", "updated", "versions", "workratio"}
 
 // ParseExtension decodes, validates and defaults an entry. Its refusal is an
 // *extension.ConfigError naming every field that is wrong.

@@ -99,6 +99,9 @@ type configType struct {
 	// Verbatim are the extension type's fields whose value is JSON from
 	// elsewhere (protocol.FieldDecl.Verbatim).
 	Verbatim []string
+	// Connection is the connection type an entry of the type needs
+	// (protocol.ExtensionDecl.Connection).
+	Connection string
 }
 
 // ingressSource is an ingress source a package's configure result
@@ -137,10 +140,11 @@ type task struct {
 }
 
 // packageCheck is a doctor check a package declares: Deep runs only with
-// --deep, Offline also without a daemon.
+// --deep, Offline also without a daemon, and Config in config check as well.
 type packageCheck struct {
 	Deep    bool
 	Offline bool
+	Config  bool
 	Run     func(ctx context.Context, cfg protocol.CheckConfig) runtime.Check
 }
 
@@ -247,7 +251,7 @@ func (x *installed) Types() []configType {
 		// are in effect in names no target scope for config check to hold.
 		target := e.Ingress && e.IngressScope != protocol.IngressScopeInEffect
 		out = append(out, configType{Kind: protocol.ValidateExtension, Type: e.Type, Ingress: target, Validate: x.validator(protocol.ValidateExtension, e.Type),
-			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), References: x.references(e.Type), Operations: x.entryOperations(e), Unasked: !x.asked(), Sources: x.entrySources(e), Sandbox: e.Sandbox, Verbatim: verbatim(e.Fields)})
+			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), References: x.references(e.Type), Operations: x.entryOperations(e), Unasked: !x.asked(), Sources: x.entrySources(e), Sandbox: e.Sandbox, Verbatim: verbatim(e.Fields), Connection: e.Connection})
 	}
 	for _, r := range p.Routes {
 		if r.Config || r.Binding {
@@ -357,6 +361,16 @@ func (x *installed) providerTypes(reg *config.Registry) {
 		if x.asked() {
 			if reg.SandboxWarnings == nil {
 				reg.SandboxWarnings = map[string]func(json.RawMessage) ([]string, error){}
+			}
+			if reg.SandboxShortfall == nil {
+				reg.SandboxShortfall = map[string]func(json.RawMessage, extension.SandboxNeeds) []string{}
+			}
+			reg.SandboxShortfall[s.Type] = func(raw json.RawMessage, needs extension.SandboxNeeds) []string {
+				r, err := x.ask()
+				if err != nil {
+					return nil
+				}
+				return r.SandboxShortfall(s.Type)(raw, needs)
 			}
 			reg.SandboxWarnings[s.Type] = func(raw json.RawMessage) ([]string, error) {
 				r, err := x.ask()
@@ -848,7 +862,7 @@ func (x *installed) Checks() []packageCheck {
 	var out []packageCheck
 	for _, c := range x.m.Provides.Checks {
 		name, deep := c.Name, c.Deep
-		out = append(out, packageCheck{Deep: deep, Offline: c.Offline, Run: func(ctx context.Context, cfg protocol.CheckConfig) runtime.Check {
+		out = append(out, packageCheck{Deep: deep, Offline: c.Offline || c.Config, Config: c.Config, Run: func(ctx context.Context, cfg protocol.CheckConfig) runtime.Check {
 			res := runtime.Check{Name: checkName(x.m.Name, name), Status: runtime.CheckOK, Code: "ok"}
 			var r protocol.CheckRunResult
 			remote, err := x.remote()

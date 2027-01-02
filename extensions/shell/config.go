@@ -116,6 +116,12 @@ func (c Config) secretVariable(secret string) string {
 // ValidateConfig lets configuration loading reject an invalid binding before
 // any execution is scheduled. secretNames are the binding's selected secrets.
 func (e *Executor) ValidateConfig(raw json.RawMessage, secretNames []string) error {
+	return e.ValidateConfigWithResource(raw, secretNames, false)
+}
+
+// ValidateConfigWithResource is ValidateConfig for a binding that has a resource
+// or doesn't (extension.ResourceConfigValidator).
+func (e *Executor) ValidateConfigWithResource(raw json.RawMessage, secretNames []string, resource bool) error {
 	c, err := ParseConfig(raw)
 	if err != nil {
 		return err
@@ -130,6 +136,22 @@ func (e *Executor) ValidateConfig(raw json.RawMessage, secretNames []string) err
 		if reserved(c.secretVariable(secret)) {
 			ce.Add("/secret_env", "reserved_env", "a selected secret maps to a reserved OS_* variable; set secret_env")
 		}
+	}
+	taken := map[string]string{}
+	for _, secret := range secretNames {
+		name := c.secretVariable(secret)
+		if first, ok := taken[name]; !ok {
+			taken[name] = secret
+		} else if first != secret {
+			path := "/secret_env"
+			if _, ok := c.SecretEnv[secret]; ok {
+				path = extension.ConfigPointer("secret_env", secret)
+			}
+			ce.AddLater(path, "duplicate_env", "two of the binding's secrets go to the variable "+name+", which can hold only one; map each to a variable of its own in secret_env")
+		}
+	}
+	if resource && c.Dir != "" {
+		ce.AddLater("/dir", "resource_conflict", "dir is where the runs of a binding without a resource run, and this one has a resource; remove one of them")
 	}
 	return refuse(ce)
 }

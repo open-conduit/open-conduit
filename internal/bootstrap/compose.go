@@ -1,10 +1,12 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -74,7 +76,7 @@ func packageRegistry(reg *config.Registry, xs []*installed) {
 				}
 				reg.ConnectionOwners[c.Type] = x.Name()
 			case protocol.ValidateExtension:
-				reg.Extensions[c.Type] = config.ExtensionType{Ingress: c.Ingress, Validate: v, Settings: c.Settings, Describe: c.Describe, Bindings: c.Bindings, References: c.References, Operations: c.Operations, OperationsUnasked: c.Unasked && c.Operations != nil, Sources: c.Sources, Owner: x.Name(), Sandbox: c.Sandbox, Verbatim: c.Verbatim}
+				reg.Extensions[c.Type] = config.ExtensionType{Ingress: c.Ingress, Validate: v, Settings: c.Settings, Describe: c.Describe, Bindings: c.Bindings, References: c.References, Operations: c.Operations, OperationsUnasked: c.Unasked && c.Operations != nil, Sources: c.Sources, Owner: x.Name(), Sandbox: c.Sandbox, Verbatim: c.Verbatim, Connection: c.Connection}
 			case protocol.ValidateRoute:
 				reg.HandlerConfig[c.Type] = func(raw json.RawMessage) error { return v(raw, nil) }
 				if c.Binding != nil {
@@ -128,6 +130,12 @@ func packageRegistry(reg *config.Registry, xs []*installed) {
 					reg.WritableSecretSchemes = map[string]bool{}
 				}
 				reg.WritableSecretSchemes[sc.Scheme] = true
+				if check := x.validator(protocol.ValidateSecretStore, sc.Scheme); sc.StoreConfig && check != nil {
+					if reg.SecretStoreConfig == nil {
+						reg.SecretStoreConfig = map[string]func(json.RawMessage) error{}
+					}
+					reg.SecretStoreConfig[sc.Scheme] = func(raw json.RawMessage) error { return check(raw, nil) }
+				}
 			}
 		}
 		reg.Operations = append(reg.Operations, x.Operations()...)
@@ -779,6 +787,7 @@ func (d *daemon) packageChecks(deep bool) []func(context.Context) runtime.Check 
 				d.hooks.mu.Lock()
 				cfg.Tunnel = tunnelView(x, d.hooks.options)
 				d.hooks.mu.Unlock()
+				cfg.Webhooks, cfg.Playbooks = listens(d.o, s), playbookNames(d.extensionPackages())
 				return run(ctx, cfg)
 			})
 		}
@@ -791,6 +800,45 @@ func (d *daemon) packageChecks(deep bool) []func(context.Context) runtime.Check 
 // only when an enabled scope uses it, so offline doctor starts no package
 // the configuration doesn't use (as offline validation starts none).
 func offlineChecks(ctx context.Context, s *config.Snapshot, executors map[string]extension.Executor, dir string, pkgs []*installed) []runtime.Check {
+	return runOffline(ctx, s, executors, dir, pkgs, func(c packageCheck) bool { return c.Offline })
+}
+
+// extensionWarnings are what the extensions' own Config checks say of a valid
+// config, for config check: each item of each that warns, after the check's
+// name. What the extension couldn't be asked is left out, as doctor says it.
+func extensionWarnings(ctx context.Context, s *config.Snapshot, executors map[string]extension.Executor, pkgs []*installed) []string {
+	var out []string
+	for _, c := range runOffline(ctx, s, executors, "", pkgs, func(c packageCheck) bool { return c.Config }) {
+		if c.Status == runtime.CheckWarn && c.Code != "extension_check_failed" && c.Code != "extension_check_invalid" {
+			out = append(out, c.Items...)
+		}
+	}
+	return out
+}
+
+// playbookNames are the names of the playbooks the packages declare.
+func playbookNames(pkgs []*installed) []string {
+	names := map[string]bool{}
+	for _, x := range pkgs {
+		for name := range x.Playbooks() {
+			names[name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
+// listens reports whether serve, started with o on s, has a webhook listener.
+func listens(o Options, s *config.Snapshot) bool {
+	var stored config.Webhooks
+	if s != nil {
+		stored = s.Settings.Webhooks
+	}
+	addr, _, _, _ := exposure(o, stored)
+	return addr != ""
+}
+
+// runOffline runs the checks of pkgs that need no daemon and take accepts.
+func runOffline(ctx context.Context, s *config.Snapshot, executors map[string]extension.Executor, dir string, pkgs []*installed, take func(packageCheck) bool) []runtime.Check {
 	var out []runtime.Check
 	var tunnel TunnelOptions
 	if s != nil {
@@ -801,9 +849,10 @@ func offlineChecks(ctx context.Context, s *config.Snapshot, executors map[string
 			continue
 		}
 		for _, check := range x.Checks() {
-			if check.Offline && !check.Deep {
+			if take(check) && !check.Deep {
 				cfg := checkConfig(s, x, executors, dir, probingContainers(pkgs))
 				cfg.Tunnel = tunnelView(x, tunnel)
+				cfg.Webhooks, cfg.Playbooks = listens(Options{}, s), playbookNames(pkgs)
 				out = append(out, check.Run(ctx, cfg))
 			}
 		}
@@ -899,15 +948,19 @@ func checkConfig(s *config.Snapshot, x *installed, executors map[string]extensio
 		v := protocol.CheckScope{ID: string(id)}
 		for _, e := range scope.Extensions {
 			if entries[e.Type] {
-				v.Entries = append(v.Entries, protocol.CheckEntry{Name: e.Name, Type: e.Type, Connection: e.Connection, Config: e.Config, SecretNames: e.SecretNames})
+				v.Entries = append(v.Entries, protocol.CheckEntry{Name: e.Name, Type: e.Type, Connection: e.Connection, Config: e.Config, SecretNames: e.SecretNames, Inherited: scope.Inherited(config.KindExtension, e.Name)})
 				named[e.Connection] = true
 			}
 		}
 		for _, r := range scope.Routes {
-			v.Routes = append(v.Routes, protocol.CheckRoute{Name: r.Name, Handler: r.Handler, Binding: r.Binding})
+			cr := protocol.CheckRoute{Name: r.Name, Handler: r.Handler, Binding: r.Binding, Inherited: scope.Inherited(config.KindRoute, r.Name)}
+			if handlers[r.Handler] {
+				cr.Config = r.Config
+			}
+			v.Routes = append(v.Routes, cr)
 		}
 		for _, b := range scope.Bindings {
-			cb := protocol.CheckBinding{Name: b.Name, Executor: b.Executor, Operations: b.Operations, Connection: b.Connection, Access: b.Access[x.Name()]}
+			cb := protocol.CheckBinding{Name: b.Name, Executor: b.Executor, Operations: b.Operations, Connection: b.Connection, Access: b.Access[x.Name()], Inherited: scope.Inherited(config.KindBinding, b.Name), TimeoutSeconds: cmp.Or(b.TimeoutSeconds, s.Settings.TimeoutSeconds)}
 			for _, g := range b.Grants {
 				cb.OfferedOperations = append(cb.OfferedOperations, g.Operations...)
 			}

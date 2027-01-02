@@ -191,6 +191,11 @@ The host reports each one in `config validate`, `config check` and the managemen
 It passes at most 32 diagnostics and drops any with a malformed path or code, or a message that is empty, over 500 bytes or not printable.
 A refusal without valid diagnostics is reported only as `invalid_config` at the object, because its message could quote a value.
 
+**A rule you add later must not stop a daemon that already runs on a config it refuses.**
+When only such rules refuse an object, answer `validate` with `later_refusals` (the same list) and the rest of the answer, in place of the error.
+The host refuses a config being applied for them, and still loads one that was applied before, so keep treating that object as you did.
+In the SDKs, mark the diagnostic: `AddLater` in Go, `later: true` in TypeScript.
+
 The SDKs build these for you, with codes such as `unknown_field`, `invalid_type`, `malformed_config`, `invalid_value` and `missing_field`.
 
 ## Lifecycle
@@ -463,7 +468,10 @@ It holds:
 - each enabled scope that uses the extension (an entry of its types, a route on its handlers, a binding granted its operations, naming its connections, or on its executors or resource providers), with that scope's routes, bindings and the extension's own entries.
   Each binding has its executor, that executor's toolbelt capability, granted operations, connection, resource provider and config;
 - for a binding of one of the extension's own executors, also the binding's executor config, the secret names it selects, and in `grants` the config and secret names of a run that took each grant selecting a secret;
-- the connections of its own types those name, config only.
+- the connections of its own types those name, config only;
+- `webhooks`, whether the daemon has a webhook listener.
+
+A route on one of its handlers has its `config`, and a route, binding or entry a scope takes from its parent as it is has `inherited`, so a check can report it once.
 
 The result is `{ok, detail}` or, with `status` (`ok`, `info`, `warn`, `fail`), a full check: `status`, `code`, `detail` and `items`.
 Without `status`, `ok` gives `ok`, and its absence `warn` with `extension_check_failed`.
@@ -478,6 +486,8 @@ The `extensions` check keeps the packages' own health (started, version, protoco
 It is stopped once the document is checked.
 Each object of a package that cannot start is refused as `extension_unavailable`, and one more diagnostic with that code names the package and says why.
 Offline doctor also runs a check declared `offline`, through that same process, and only for a package an enabled scope uses.
+A check declared `config` reads nothing but the view it is given.
+`config check` runs it as well, and prints each of a `warn` result's `items` as a warning, which is how an extension says that a valid config can't do what it reads as.
 The host asks the package rather than read a schema from the manifest, because validators check more than a schema can (secret names, cross-field rules, patterns that must compile).
 
 ## Crash and reconnect
@@ -580,6 +590,7 @@ The extension never supplies that identity.
   - Its `resource` is the workspace resource the binding declares (`provider` and `config`, absent for none), pinned with the attempt and passed on unread, so an extension that knows the provider can tell what the binding works on from config rather than from the prompt.
     Its `snapshot` is the version of that resource the Work is at when the call is made, as the provider named it, and is absent while there is none.
     An operation that reads the resource reads that version unless its caller names another ([B12](../resource-access/#snapshots)).
+    Its `line` is what the Work's own changes go on, as the provider named it (the branch of a git workspace), so an operation that acts on them needn't guess. It is absent while there is none.
 - **Entry operations.**
   Named `<name>.<entry>.<operation>`, in the extension's own namespace, served only in the scopes where the entry that declares them is in effect, and called with that entry as the caller's scope configures it ([entry operations](#entry-operations)).
 - **`artifact.read`.**
@@ -838,10 +849,13 @@ Validation rules:
 - a non-re-derivable family states its loss, and a re-derivable one cannot;
 - an ingress type declares families, and webhooks need an ingress type;
 - `ingress_scope` is absent or `in_effect`, and only on an ingress type.
-  Absent, an entry's config names the scope it takes ingress into (`scope`), which config check holds to the containing scope, so an inherited entry is overridden or disabled rather than ingesting one upstream twice (`ingress_target_mismatch`).
+  Absent, an entry takes ingress into the scope it is in, and its descendants don't inherit it, so one upstream isn't ingested twice.
+  The package gets that scope's ID in the entry's config as `scope`: the host adds it where the operator leaves it out, and refuses any other (`ingress_target_mismatch`).
   `in_effect` makes the entry's sources its own in each scope it is in effect in, as configure lists it there, for a type whose sources carry only what that scope asked for; its config names no scope;
 - `sources` is only on an ingress type.
   It says `validate` answers which sources an entry declares ([what `validate` answers](#what-validate-answers));
+- an entry type's `connection` is a connection type the package declares.
+  Every entry then needs a connection of it, and config check refuses one without (`connection_required`, `connection_type`);
 - `webhook_max_bytes` needs `webhooks` and is at most 10 MiB, so a package can't ask for an unbounded read ([flow control](#flow-control));
 - work kinds need a route handler;
 - operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, only one that does may be `read_only`, and only a handler or a wait has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs)), and an operation's `answers` is at most 16 distinct event types;
@@ -922,10 +936,11 @@ Some kinds ask for more, and only of a declaration that says it answers:
 | `executor_mode` | `executors[].resource_mode` | the resource mode an executor `config` makes it request | `{mode}`, empty for the resource config's default | A failed call names no mode. |
 | `executor_playbook` | `executors[].playbook` | the playbook an executor `config` starts turns on | `{playbook}`, empty for none | |
 | `executor_probe` | `executors[].version_probe` | the command that shows the executor's program is installed and which version it is, with the variables it runs with in a container | `{probe: {argv, env}}`, or no `probe` | A failed call gives no probe. |
-| `executor_needs` | `executors[].launch_needs` | what every confined launch of an executor `config` needs | `{needs}`, or none | A failed call gives none, so nothing is refused that the launch itself wouldn't check. |
+| `executor_needs` | `executors[].launch_needs` | what every confined launch of an executor `config` needs, given `pass_env`, the names in the binding's own | `{needs}`, or none. A need that the value of one of those variables could change is left out | A failed call gives none, so nothing is refused that the launch itself wouldn't check. |
 | `executor_folder` | `executors[].folder_config` | the binding's executor `config` adapted to an included folder | `{config}` | `invalid_config`: a binding is never stored unadapted. |
-| `sandbox` | `sandboxes[]` | whether a sandbox policy is valid | with `warnings: true` in the call, optionally `{warnings}`, sentences about a valid policy that should change | The binding or entry is refused. A failed call for warnings refuses nothing. |
+| `sandbox` | `sandboxes[]` | whether a sandbox policy is valid | with `warnings: true` in the call, optionally `{warnings}`, sentences about a valid policy that should change; with `needs` in the call, what the binding's executor says every launch needs, optionally `{shortfall}`, those the policy could never satisfy, each as `host <name>`, `write <path>` or `read <path>` | The binding or entry is refused, and so is a binding with a shortfall. A failed call for either refuses nothing. |
 | `access` | `access`; `type` is the package's name | whether a binding's `access` for the package is valid | | The binding is refused. |
+| `secret_store` | `secret_schemes[].store_config`; `type` is the scheme | whether `settings.secret_store.config` is valid for the scheme's store | | The config is refused. |
 | `connection`, `resource`, `container`, `tunnel`, `backup_destination`, `verifier` | the type | whether that type's config is valid | | The object is refused. |
 
 A `binding` refusal's message names the rule and never echoes a config value.
@@ -1038,6 +1053,9 @@ An extension type declares this with `"operations": true`, and its entries' conf
     It gives the executor `moved_from`, the version the Work's last turn started with, when that was another, so an agent can be told that what it read then may no longer hold.
     That stays set until a turn has ended normally, and what a provider says in `moved_from` is ignored.
   - `conformance.CheckResourceSnapshot` checks a provider in Go.
+- **`line`.**
+  A provider that gives each Work something of its own to change, such as a branch, names it here, within `snapshot`'s limits.
+  The host keeps it with the Work and gives it to operations, and never reads it.
 - **`latest` and `latest_told`.**
   The host gives the executor `latest`, the newest version upstream as the run launches, so an agent can be told when that isn't the `snapshot` its resource holds.
   It gives `latest_told` when a turn of the Work that ended normally already knew of that version, so it needn't be told again.
@@ -1295,6 +1313,7 @@ A secret slot may then hold `<scheme>:<reference>`, which validation accepts onl
   The package's own identity comes from its environment (`settings.extensions.<name>.pass_env`).
 - **Writing.**
   A declaration with `writable` says the package stores values of the scheme too, so the daemon's secret store can write to it.
+  With `store_config` too, the host checks `settings.secret_store.config` with it (`validate`, kind `secret_store`) before a config is applied, and without it a wrong one is found when a value is stored.
   - `secret.store` carries `{scheme, name, value, config, owner}`: `name` is the operator's name in the store, `config` the operator's opaque `settings.secret_store.config` and `owner` the secret store's stable identity, one per installation.
     The package saves the value where it chooses for the name, creating or replacing it, and answers `{reference}`, the text after `<scheme>:` that `secret.serve` reads it back with, or `{code}`.
   - `secret.delete` (`{scheme, reference, owner}`) removes what a stored reference names, answering `{}` (also when it is already gone) or `{code}`.

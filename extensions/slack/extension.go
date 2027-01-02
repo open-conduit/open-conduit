@@ -132,8 +132,8 @@ func (*Extension) SetupFlow() extension.Setup { return Setup{} }
 func (*Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateConnection, Type: Type, Validate: func(c json.RawMessage, _ []string) error { return ValidateConnection(c) }, Fields: connectionFields()},
-		{Kind: protocol.ValidateExtension, Type: Type, Ingress: true, Validate: ValidateExtension, Sources: entrySources, Fields: entryFields(), Choices: []string{fieldChannels}},
-		{Kind: protocol.ValidateRoute, Type: Type, Validate: func(c json.RawMessage, _ []string) error { return ValidateRoute(c) }},
+		{Kind: protocol.ValidateExtension, Type: Type, Connection: Type, Ingress: true, Validate: ValidateExtension, Bindings: entryBindings, Sources: entrySources, Fields: entryFields(), Choices: []string{fieldChannels}},
+		{Kind: protocol.ValidateRoute, Type: Type, Validate: func(c json.RawMessage, _ []string) error { return ValidateRoute(c) }, Fields: routeFields()},
 	}
 }
 
@@ -1088,7 +1088,7 @@ func (x *Extension) project(ctx context.Context) error {
 }
 
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Run: x.check}, {Deep: true, Run: x.authCheck}}
+	return []inproc.Check{{Run: x.check}, {Deep: true, Run: x.authCheck}, inproc.ConfigCheck(reviewConfig)}
 }
 
 var rank = map[string]int{inproc.CheckOK: 0, inproc.CheckInfo: 1, inproc.CheckWarn: 2, inproc.CheckFail: 3}

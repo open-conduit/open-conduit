@@ -22,6 +22,9 @@ func TestBudgetsInWords(t *testing.T) {
 		{Unit: "usd", Per: "person", Person: "github:bob", ScopeID: "a", Max: 5, Counts: []client.UsageBudgetCount{{Person: "github:bob"}}},
 		{Unit: "tokens", Per: "person", Max: 9},
 		{Unit: "tokens", Per: "person", Max: 9, Withheld: true},
+		{Unit: "usd", Per: "scope", ScopeID: "a", IncludeChildren: true, Max: 5, Counts: []client.UsageBudgetCount{{ScopeID: "a", Used: 1}}},
+		{Unit: "usd", Per: "scope", ScopeID: "a", IncludeChildren: true, Max: 5, Withheld: true},
+		{Unit: "turns", Per: "all", Binding: "reviewer", Period: "day", Max: 9, Counts: []client.UsageBudgetCount{{Used: 3}}},
 	}, strings.ToUpper)
 	var got []string
 	for _, b := range budgets {
@@ -44,7 +47,10 @@ $50.00 per person per month; never; email:ana@example.com; $1.00; 2%
 $50.00 per person per month; never; and 1 more; –; –
 $5.00 for github:bob in A; never; github:bob; $0.00; 0%
 9 tokens per person; never; each person; 0; 0%
-9 tokens per person; never; each person; not shown; –`
+9 tokens per person; never; each person; not shown; –
+$5.00 in A and the scopes below it; never; A; $1.00; 20%
+$5.00 in A and the scopes below it; never; A; not shown; –
+9 turns on reviewer per day; never; every scope; 3; 33%`
 	if s := strings.Join(got, "\n"); s != want {
 		t.Errorf("got\n%s\nwant\n%s", s, want)
 	}

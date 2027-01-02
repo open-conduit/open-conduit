@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -39,19 +40,50 @@ const (
 )
 
 // FailureComment is the comment left on an issue when its agent's run failed
-// and nothing will try it again: StoppedNotice, or Text in its place.
+// and nothing will try it again: Reasons' for why it failed, else Text, else
+// StoppedNotice.
 type FailureComment struct {
 	Disabled bool   `json:"disabled,omitempty"`
 	Text     string `json:"text,omitempty"`
+	// Reasons is the comment by the failure's reason code
+	// (domain.FailureReason): the host's, such as secret_unavailable, or the
+	// executor's own. Those of the comments that say what Work waits for
+	// (waitNotice) take their place too, which Text never does: nothing failed.
+	Reasons map[string]string `json:"reasons,omitempty"`
 }
 
-// maxFailureText bounds FailureComment.Text, in characters.
+// maxFailureText bounds FailureComment.Text and each of its Reasons, in
+// characters.
 const maxFailureText = 3000
 
 func (c FailureComment) check(ce *extension.ConfigError) {
-	if c.Text != "" && strings.TrimSpace(c.Text) == "" || utf8.RuneCountInString(c.Text) > maxFailureText {
+	valid := func(text string) bool {
+		return strings.TrimSpace(text) != "" && utf8.RuneCountInString(text) <= maxFailureText
+	}
+	if c.Text != "" && !valid(c.Text) {
 		ce.Add("/failure_comment/text", "invalid_text", "failure_comment.text must be 1-3000 characters")
 	}
+	if len(c.Reasons) > 100 {
+		ce.Add("/failure_comment/reasons", "too_many_reasons", "failure_comment.reasons must list at most 100 reasons")
+	}
+	for _, reason := range slices.Sorted(maps.Keys(c.Reasons)) {
+		at := extension.ConfigPointer("failure_comment", "reasons", reason)
+		if !domain.ValidTurnStatus(reason) {
+			ce.Add(at, "invalid_reason", "failure_comment.reasons is keyed by reason codes, each a lower-case word such as secret_unavailable")
+		}
+		if !valid(c.Reasons[reason]) {
+			ce.Add(at, "invalid_text", "a failure comment must be 1-3000 characters")
+		}
+	}
+}
+
+// words are the entry's own for a run that failed for reason ("" when it gave
+// none), "" for the built-in ones.
+func (c FailureComment) words(reason string) string {
+	if t, ok := c.Reasons[reason]; ok {
+		return t
+	}
+	return c.Text
 }
 
 // failuresKey keys the time from which a failure gets a comment.
@@ -91,6 +123,7 @@ func (p *Projector) firstPass(tx storage.Tx, key string) (time.Time, error) {
 // agent's own, which would say how things stand better than this can.
 type failure struct {
 	execution domain.ID
+	reason    string // domain.FailureReason
 	// comment is whether to say so, once it is known to have stopped the
 	// Work for good, and renews whether a comment gives the Work its retries
 	// back.
@@ -112,7 +145,7 @@ func (p *Projector) failureInTx(tx storage.Tx, w domain.Work, xs []domain.Execut
 	if x.FinishedAt != nil {
 		at = *x.FinishedAt
 	}
-	f := &failure{execution: x.ID}
+	f := &failure{execution: x.ID, reason: domain.FailureReason(x.Outcome)}
 	if !say || at.Before(since) || strings.TrimSpace(d.Comment) != "" {
 		return f, nil
 	}
@@ -246,7 +279,7 @@ func (p *Projector) settleFailures(ctx context.Context, items []projected, res *
 		if item.stopped = stopped && !item.leave; !item.stopped || !f.comment {
 			continue
 		}
-		body := p.o.Settings.FailureComment.Text
+		body := p.o.Settings.FailureComment.words(f.reason)
 		if body == "" {
 			body = StoppedNotice
 			if spent && f.renews {
@@ -331,14 +364,21 @@ func (p *Projector) notHeld(w domain.Work) {
 // That the budget of the person who asked is used up (issue #1933) is told once
 // for each limit and time it is. How much the limit is isn't said: an issue may
 // have readers outside the team.
-func waitNotice(h inproc.HoldStatus) (about, body string) {
+//
+// Reasons gives the entry's own words for either, by the code a run that failed
+// for it would have.
+func (c FailureComment) waitNotice(h inproc.HoldStatus) (about, body string) {
+	code := ""
 	switch {
 	case h.Kind == inproc.HoldSecret:
-		return digest(h.Reason)[:16], h.Reason + WaitingNotice
+		code, about, body = domain.FailureSecret, digest(h.Reason)[:16], h.Reason+WaitingNotice
 	case h.Kind == inproc.HoldBudget && h.ReasonCode == extension.ReasonPersonBudget:
-		return digest(h.ReasonCode, h.Detail, h.ResetsAt.UTC().Format(time.RFC3339))[:16], LimitNotice
+		code, about, body = h.ReasonCode, digest(h.ReasonCode, h.Detail, h.ResetsAt.UTC().Format(time.RFC3339))[:16], LimitNotice
 	}
-	return "", ""
+	if own, ok := c.Reasons[code]; ok {
+		body = own
+	}
+	return about, body
 }
 
 // LimitNotice is left when the budget of the person who asked for an issue's Work
@@ -364,7 +404,7 @@ func (p *Projector) settleWaits(ctx context.Context, items []projected, read pas
 		}
 		about, body := "", ""
 		if held {
-			about, body = waitNotice(h)
+			about, body = p.o.Settings.FailureComment.waitNotice(h)
 		}
 		if body == "" || h.At.Before(read.commented) {
 			p.notHeld(item.work)
@@ -383,7 +423,7 @@ func (p *Projector) overtaken(ctx context.Context, it OutboxItem) (bool, error) 
 			return false, nil
 		}
 		h, held, err := p.o.Hold(ctx, it.Work)
-		_, body := waitNotice(h)
+		_, body := p.o.Settings.FailureComment.waitNotice(h)
 		return !held || body != it.Body, err
 	}
 	var w domain.Work

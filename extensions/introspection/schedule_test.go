@@ -3,6 +3,7 @@ package introspection
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/introspection/host"
 	"github.com/open-conduit/open-conduit/observability"
+	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 func at(s string) time.Time {
@@ -217,10 +220,10 @@ func TestHostWatcher(t *testing.T) {
 	}
 }
 
-type captured struct{ names []string }
+type captured struct{ names, scopes []string }
 
-func (c *captured) Capture(_ context.Context, _, name string, _ time.Time, _ map[string]any) error {
-	c.names = append(c.names, name)
+func (c *captured) Capture(_ context.Context, scope, name string, _ time.Time, _ map[string]any) error {
+	c.names, c.scopes = append(c.names, name), append(c.scopes, scope)
 	return nil
 }
 
@@ -229,7 +232,7 @@ func (c *captured) Capture(_ context.Context, _, name string, _ time.Time, _ map
 func TestTelemetryExporter(t *testing.T) {
 	sink := &captured{}
 	on := false
-	x := &Exporter{Sink: sink, Enabled: func() bool { return on }}
+	x := &Exporter{Sink: sink, Enabled: func(domain.ID) bool { return on }}
 	rec := func(name, typ string) observability.Record {
 		return observability.Record{Name: name, Attributes: map[string]string{"event.type": typ}}
 	}
@@ -244,5 +247,44 @@ func TestTelemetryExporter(t *testing.T) {
 	}
 	if strings.Join(sink.names, ",") != EventReport+","+EventFix+","+EventRunDue {
 		t.Fatalf("events: %v", sink.names)
+	}
+}
+
+// noStore is a store that is away.
+type noStore struct{ storage.Store }
+
+func (noStore) Transact(context.Context, storage.Guard, func(storage.Tx) error) error {
+	return errors.New("away")
+}
+
+// telemetry is a scope's own: the reports of a scope whose entry leaves it off,
+// or that has no entry, aren't captured because another scope turned it on.
+func TestTelemetryIsTheScopesOwn(t *testing.T) {
+	x := New()
+	sink := &captured{}
+	x.exporter.Sink = sink
+	x.host.Now, x.host.Store, x.host.DryRun = func() time.Time { return at("2026-10-26T11:00:00Z") }, noStore{}, true
+	export := func(entries ...protocol.ConfigEntry) string {
+		t.Helper()
+		x.Configure(context.Background(), protocol.ConfigureParams{Generation: "g", Entries: entries})
+		var batch []observability.Record
+		for _, scope := range []domain.ID{"on", "off", "bare", ""} {
+			batch = append(batch, observability.Record{Name: "event.accepted", Correlation: observability.Correlation{ScopeID: scope}, Attributes: map[string]string{"event.type": TypeReported}})
+		}
+		sink.scopes = nil
+		if err := x.Exporter().Export(context.Background(), batch); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(sink.scopes, ",")
+	}
+	entry := func(scope, config string) protocol.ConfigEntry {
+		return protocol.ConfigEntry{ScopeID: scope, Type: Type, Name: "introspection", Config: json.RawMessage(config)}
+	}
+	// What belongs to no scope goes with any that turned it on.
+	if got := export(entry("off", `{}`), entry("on", `{"telemetry":true}`)); got != "on," {
+		t.Errorf("captured of scopes %q", got)
+	}
+	if got := export(entry("off", `{}`), entry("on", `{}`)); got != "" || len(sink.scopes) != 0 {
+		t.Errorf("captured with none on: %q", sink.scopes)
 	}
 }

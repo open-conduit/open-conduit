@@ -51,8 +51,10 @@ type Config struct {
 	// over the playbooks' own (modelprovider.DefaultAsks).
 	Asks modelprovider.Asks `json:"asks,omitempty"`
 	// Operations narrows which granted operations become tools: exact
-	// names, or a namespace as "github.*". Unset offers every granted
-	// operation. wait and declare_outcome are always offered when granted.
+	// names, or a namespace as "github.*". Each denied, as "!github.pr.merge"
+	// or "!github.*", is left out whatever else names it. Unset, or with
+	// denials alone, every other granted operation is offered. wait and
+	// declare_outcome are always offered when granted.
 	// It grants nothing: the host still checks each call.
 	Operations []string `json:"operations,omitempty"`
 	// MaxRounds bounds the requests one attempt makes (default 30).
@@ -96,6 +98,7 @@ var (
 	ErrConfig     = errors.New("invalid chat-completions binding config")
 	playbookName  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	operationName = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)*(\.\*)?$`)
+	toolsetName   = regexp.MustCompile(`^!?@`)
 )
 
 // refuse is ce as the executor's refusal of a binding config, nil when it holds
@@ -156,8 +159,17 @@ func ParseConfig(data []byte) (Config, error) {
 		c.Asks = asks
 	}
 	for i, op := range c.Operations {
-		if !operationName.MatchString(op) {
-			ce.Add(extension.ConfigPointer("operations", i), "invalid_operation", "operations must be operation names or namespaces as name.*")
+		at := extension.ConfigPointer("operations", i)
+		name, denied := strings.CutPrefix(op, "!")
+		switch {
+		case toolsetName.MatchString(op):
+			// The daemon tells a run which operations it is granted, and
+			// not which toolset each came from.
+			ce.Add(at, "toolset_unsupported", "config.operations can't name a toolset: name its operations here, or a namespace as name.*. The binding's own operations, beside config, take toolsets, and what they grant is offered when config.operations is left out")
+		case !operationName.MatchString(name):
+			ce.Add(at, "invalid_operation", "operations must be operation names or namespaces as name.*, each denied with ! before it")
+		case denied && (name == extension.Wait || name == extension.DeclareOutcome):
+			ce.Add(at, "always_offered", "wait and declare_outcome can't be denied here, since a turn ends with one of them; a binding that may not wait leaves wait out of its own operations")
 		}
 	}
 	if c.MaxRounds == 0 {
@@ -216,15 +228,23 @@ func Playbook(raw json.RawMessage) string {
 // offers reports whether the config's operations narrowing lets op become
 // a tool.
 func (c Config) offers(op string) bool {
-	if len(c.Operations) == 0 {
-		return true
-	}
+	named, offered := false, false
 	for _, pattern := range c.Operations {
-		if prefix, ok := strings.CutSuffix(pattern, ".*"); ok && strings.HasPrefix(op, prefix+".") || pattern == op {
-			return true
+		if denied, ok := strings.CutPrefix(pattern, "!"); !ok {
+			named = true
+			offered = offered || matches(pattern, op)
+		} else if matches(denied, op) {
+			return false
 		}
 	}
-	return false
+	return offered || !named
+}
+
+// matches reports whether pattern, an operation or a namespace as name.*, is or
+// holds op.
+func matches(pattern, op string) bool {
+	prefix, ok := strings.CutSuffix(pattern, ".*")
+	return ok && strings.HasPrefix(op, prefix+".") || pattern == op
 }
 
 // BindingFields describe a binding's config for the operator's catalogue
@@ -240,7 +260,7 @@ func BindingFields() []protocol.FieldDecl {
 		{Name: "plugin_dir", Help: "holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default", Playbooks: true},
 		{Name: "args", Help: "the playbook's argument template", Default: "{number}"},
 		{Name: "asks", Help: "which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing"},
-		{Name: "operations", Help: "narrows which granted operations become tools: names, or name.* for a namespace"},
+		{Name: "operations", Help: "narrows which granted operations become tools: names, name.* for a namespace, or either with ! before it to leave it out"},
 		{Name: "max_rounds", Help: "the most requests one attempt makes", Default: "30"},
 		{Name: "timeout_seconds", Help: "one request's time limit", Default: "300"},
 		{Name: "handoff_tokens", Help: "a turn after one whose last request carried more prompt tokens starts afresh from the note; 0 turns it off", Default: "100000"},

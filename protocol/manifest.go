@@ -399,10 +399,10 @@ type ExtensionDecl struct {
 	Type    string `json:"type"`
 	Ingress bool   `json:"ingress,omitempty"`
 	// IngressScope says which scope an ingress type's entry takes ingress
-	// into. Absent (IngressScopeConfig), its config names it (scope),
-	// which config check holds to the containing scope, so an inherited
-	// entry is overridden or disabled rather than ingesting one upstream
-	// twice. IngressScopeInEffect makes the entry's sources its own in
+	// into. Absent (IngressScopeConfig), it is the one the entry is in,
+	// whose ID its config has (scope: the host adds it when the operator
+	// left it out), and no descendant inherits the entry, so one upstream
+	// isn't ingested twice. IngressScopeInEffect makes the entry's sources its own in
 	// each scope it is in effect in, as configure lists it there, for a
 	// type whose sources carry only what that scope asked for (the MCP
 	// bridge's event subscriptions); its config names no scope.
@@ -413,6 +413,10 @@ type ExtensionDecl struct {
 	// before it is applied. Certification requires it of an ingress type
 	// whose config names its scope.
 	Sources bool `json:"sources,omitempty"`
+	// Connection is the connection type every entry of the type needs
+	// (connection), when it can do nothing without one. Config check refuses
+	// an entry that names none, or one of another type.
+	Connection string `json:"connection,omitempty"`
 	// Settings are the entry config fields that are safe to show the
 	// operator, with their value types. The host reads them from an entry's
 	// config itself, so the operator's view of the config (and `config
@@ -1024,6 +1028,11 @@ type SecretSchemeDecl struct {
 	Scheme   string `json:"scheme"`
 	Summary  string `json:"summary,omitempty"`
 	Writable bool   `json:"writable,omitempty"`
+	// StoreConfig says the package checks the operator's config for the store
+	// (settings.secret_store.config) through validate with kind secret_store,
+	// for a writable scheme. Without it a config the store refuses is found
+	// only when a value is stored.
+	StoreConfig bool `json:"store_config,omitempty"`
 }
 
 // BuiltinSecretSchemes are the reference forms the host resolves itself. A
@@ -1041,6 +1050,13 @@ type CheckDecl struct {
 	// given and the machine (inproc.Check.Offline), so doctor also runs it
 	// with no daemon, through a package started for that alone.
 	Offline bool `json:"offline,omitempty"`
+	// Config marks a check that reads nothing but the configuration it is
+	// given (inproc.Check.Config): what the validator accepts and can't do
+	// what it says. `config check` runs it as well as doctor and shows each
+	// item of a result that warns as a warning of its own, so every item of
+	// such a result is one. A host that doesn't know it runs the check as
+	// Offline says.
+	Config bool `json:"config,omitempty"`
 }
 type SetupDecl struct {
 	Type    string `json:"type"`
@@ -1245,6 +1261,9 @@ func (m Manifest) Validate() error {
 		fieldDecls("extension type", x.Type, x.Fields, false)
 		if x.IngressScope != IngressScopeConfig && (x.IngressScope != IngressScopeInEffect || !x.Ingress) {
 			fail("extension type %q ingress_scope must be %q on an ingress type, or absent", x.Type, IngressScopeInEffect)
+		}
+		if x.Connection != "" && !slices.ContainsFunc(p.Connections, func(c TypeDecl) bool { return c.Type == x.Connection }) {
+			fail("extension type %q needs connection type %q, which the extension doesn't declare", x.Type, x.Connection)
 		}
 		if x.Sources && !x.Ingress {
 			fail("extension type %q declares sources but isn't an ingress type", x.Type)

@@ -2,6 +2,7 @@ package schedule_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -302,5 +303,67 @@ func TestDesiredAfterTheSlotRan(t *testing.T) {
 		if p, _ := sc.Payload(next.Event); p.Last != c.last {
 			t.Errorf("%s: last %q, want %q", c.name, p.Last, c.last)
 		}
+	}
+}
+
+// At times with a time zone are its times of day, and over a clock change run
+// when a daily cron of the same time does. Without one they stay UTC.
+func TestAtInATimeZone(t *testing.T) {
+	summer := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		job   sc.Job
+		at    time.Time
+		label string
+	}{
+		{sc.Job{Name: "j", At: []string{"09:00"}, TimeZone: "Europe/London"}, time.Date(2026, 7, 1, 8, 0, 0, 0, time.UTC), "at 2026-07-01 09:00 Europe/London"},
+		{sc.Job{Name: "j", At: []string{"09:00"}}, time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC), "at 2026-07-01 09:00 UTC"},
+	} {
+		s, ok := sc.Latest(c.job, summer)
+		if !ok || !s.At.Equal(c.at) || c.job.Label(s) != c.label {
+			t.Errorf("%+v: %+v %q", c.job, s, c.job.Label(s))
+		}
+		if n, ok := sc.Next(c.job, summer, s.Name); !ok || !n.At.Equal(c.at.Add(24*time.Hour)) {
+			t.Errorf("%+v: next %+v", c.job, n)
+		}
+	}
+
+	// Every run across the changes of each zone, which shift by an hour or by
+	// half of one, as the timer would fire them.
+	runs := func(j sc.Job, from time.Time) []time.Time {
+		var out []time.Time
+		last := ""
+		for now := from; len(out) < 5; {
+			s, ok := sc.Next(j, now, last)
+			if !ok {
+				t.Fatalf("%+v: no slot after %v", j, now)
+			}
+			if l, ok := sc.Latest(j, s.At); !ok || l != s {
+				t.Errorf("%+v: latest at %v is %+v", j, s, l)
+			}
+			out, now, last = append(out, s.At), s.At, s.Name
+		}
+		return out
+	}
+	for _, c := range []struct {
+		zone, hm, cron string
+		from           []time.Time
+	}{
+		{"Europe/London", "01:30", "30 1 * * *", []time.Time{time.Date(2026, 3, 27, 12, 0, 0, 0, time.UTC), time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)}},
+		{"America/New_York", "01:30", "30 1 * * *", []time.Time{time.Date(2026, 3, 6, 12, 0, 0, 0, time.UTC), time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)}},
+		{"America/New_York", "02:30", "30 2 * * *", []time.Time{time.Date(2026, 3, 6, 12, 0, 0, 0, time.UTC), time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)}},
+		{"Australia/Lord_Howe", "01:45", "45 1 * * *", []time.Time{time.Date(2026, 4, 2, 12, 0, 0, 0, time.UTC)}},
+	} {
+		for _, from := range c.from {
+			at := runs(sc.Job{Name: "j", At: []string{c.hm}, TimeZone: c.zone}, from)
+			cron := runs(sc.Job{Name: "j", Cron: c.cron, TimeZone: c.zone}, from)
+			if !slices.EqualFunc(at, cron, time.Time.Equal) {
+				t.Errorf("%s %s from %v: at %v, cron %v", c.zone, c.hm, from, at, cron)
+			}
+		}
+	}
+	// Two times within the hour the clocks repeat run once each that night.
+	got := runs(sc.Job{Name: "j", At: []string{"01:30", "01:45"}, TimeZone: "Europe/London"}, time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC))
+	if !got[1].Equal(time.Date(2026, 10, 25, 0, 45, 0, 0, time.UTC)) || !got[2].Equal(time.Date(2026, 10, 26, 1, 30, 0, 0, time.UTC)) {
+		t.Errorf("the repeated hour: %v", got)
 	}
 }

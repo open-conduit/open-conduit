@@ -1471,6 +1471,12 @@ type CheckConfig struct {
 	// Tunnel is the webhook tunnel, when its type is one the extension
 	// declares; nil otherwise.
 	Tunnel *CheckTunnel `json:"tunnel,omitempty"`
+	// Webhooks says the daemon has a webhook listener: settings.webhooks, or
+	// serve's flags over it. Without one nothing a service only pushes arrives.
+	Webhooks bool `json:"webhooks,omitempty"`
+	// Playbooks are the names of the host's playbooks: what its packages
+	// declare, which an executor's binding may start its turns on.
+	Playbooks []string `json:"playbooks,omitempty"`
 }
 
 // CheckScope is one scope in a CheckConfig. Entries are the scope's entries
@@ -1488,11 +1494,20 @@ type CheckEntry struct {
 	Config     json.RawMessage `json:"config,omitempty"`
 	// SecretNames are the names the entry selects, never their values.
 	SecretNames []string `json:"secret_names,omitempty"`
+	// Inherited is as CheckRoute.Inherited.
+	Inherited bool `json:"inherited,omitempty"`
 }
+
+// CheckRoute is one route, in the order the scope tries them. Config is its
+// handler's config, given only to the extension that declares the handler.
 type CheckRoute struct {
-	Name    string `json:"name"`
-	Handler string `json:"handler"`
-	Binding string `json:"binding"`
+	Name    string          `json:"name"`
+	Handler string          `json:"handler"`
+	Binding string          `json:"binding"`
+	Config  json.RawMessage `json:"config,omitempty"`
+	// Inherited says the scope takes the route from an ancestor as it is, so a
+	// check can report what is wrong with it once, where it is written.
+	Inherited bool `json:"inherited,omitempty"`
 }
 
 // CheckBinding is one binding. Toolbelt is its executor's toolbelt
@@ -1544,6 +1559,11 @@ type CheckBinding struct {
 	// owns the executor: each with the config and secrets of a run that took
 	// it alone.
 	Grants []CheckBindingGrant `json:"grants,omitempty"`
+	// Inherited is as CheckRoute.Inherited.
+	Inherited bool `json:"inherited,omitempty"`
+	// TimeoutSeconds is how long the host lets one turn of the binding run:
+	// its own timeout_seconds, else settings.timeout_seconds.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
 // CheckBindingGrant is a binding as a Work that took one grant runs it.

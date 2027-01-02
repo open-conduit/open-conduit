@@ -1004,9 +1004,63 @@ func TestContainerGrant(t *testing.T) {
 	}
 }
 
+// TestSandboxGrant: a sandbox policy its provider says could never satisfy what
+// the executor needs at every launch is refused, as a container grant is, with
+// the config alone and with a grant applied. A stored generation from before the
+// rule is not.
+func TestSandboxGrant(t *testing.T) {
+	reg := registry()
+	reg.Sandboxes = map[string]func(json.RawMessage) error{"srt": nil}
+	reg.SandboxShortfall = map[string]func(json.RawMessage, extension.SandboxNeeds) []string{"srt": func(c json.RawMessage, needs extension.SandboxNeeds) []string {
+		var out []string
+		for _, h := range needs.Hosts {
+			if !strings.Contains(string(c), h) {
+				out = append(out, "host "+h)
+			}
+		}
+		return out
+	}}
+	caps := domain.Capabilities{Toolbelt: "mcp", Interrupt: true, Workspace: true, Sandbox: true}
+	reg.Executors["coding_agent"] = needingExecutor{interruptExecutor{fakeExecutor{caps}}}
+	m := generic(t, example(t, "sandboxed"))
+	b := entry(m, 0, "bindings", 0)
+	b["sandbox"] = map[string]any{"provider": "srt", "config": map[string]any{"network": map[string]any{"allow": []any{"api.example.com"}}}}
+	b["config"] = map[string]any{"host": "api.example.com"}
+	if _, err := Validate(encode(t, m), reg); err != nil {
+		t.Fatalf("a policy that covers the needs: %v", err)
+	}
+	b["grants"] = []any{map[string]any{"name": "routed", "config": map[string]any{"host": "openrouter.ai"}}}
+	_, err := Validate(encode(t, m), reg)
+	if d := diagnostics(t, err); len(d) != 1 || d[0].Code != "sandbox_grant" || d[0].Path != "scopes/0/bindings/0/sandbox/config" || !strings.Contains(d[0].Message, "openrouter.ai") || !strings.Contains(d[0].Message, "with grant routed applied") {
+		t.Fatalf("a grant's host: %+v", d)
+	}
+	if _, err = ValidateStored(encode(t, m), reg); err != nil {
+		t.Fatalf("a stored generation: %v", err)
+	}
+	// The binding's own pass_env reaches the executor, which leaves out a host
+	// that one of its variables may change.
+	delete(b, "grants")
+	b["config"] = map[string]any{"host": "elsewhere.example.com"}
+	for name, refused := range map[string]bool{"API_HOST": false, "HTTPS_PROXY": true} {
+		b["pass_env"] = []any{name}
+		if _, err = Validate(encode(t, m), reg); (err != nil) != refused {
+			t.Errorf("passing %s: %v", name, err)
+		}
+	}
+}
+
 // needingExecutor needs to write its workspace and reach the host its
-// config names (extension.LaunchNeeder).
+// config names (extension.LaunchNeeder), unless a passed API_HOST may say
+// another (extension.PassedEnvLaunchNeeder).
 type needingExecutor struct{ interruptExecutor }
+
+func (x needingExecutor) LaunchNeedsPassing(c json.RawMessage, passEnv []string) extension.SandboxNeeds {
+	needs := x.LaunchNeeds(c)
+	if slices.Contains(passEnv, "API_HOST") {
+		needs.Hosts = nil
+	}
+	return needs
+}
 
 func (needingExecutor) LaunchNeeds(c json.RawMessage) extension.SandboxNeeds {
 	var cfg struct{ Host string }
@@ -1465,18 +1519,24 @@ func TestBudgets(t *testing.T) {
 		map[string]any{"unit": "usd", "per": "person", "period": "month", "max": 10},
 		map[string]any{"unit": "usd", "per": "person", "period": "month", "max": 5, "person": "github:Octocat"},
 		map[string]any{"unit": "usd", "per": "person", "period": "month", "max": 2, "scope": "child"},
+		map[string]any{"unit": "usd", "per": "scope", "period": "day", "max": 3, "scope": "child", "binding": "run"},
+		map[string]any{"unit": "usd", "per": "scope", "period": "day", "max": 30, "scope": "parent", "include_children": true},
 	}
 	snap, err := Validate(encode(t, m), registry())
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []Budget{{Unit: "attempts", Per: "work", Max: 20, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "scope", Period: "day", Scope: "child", Max: 12.5, WarnAt: 0.9}, {Unit: "usd", Per: "all", Period: "month", Max: 50, WarnAt: DefaultBudgetWarnAt},
-		{Unit: "usd", Per: "person", Period: "month", Max: 10, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Person: "github:Octocat", Max: 5, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Scope: "child", Max: 2, WarnAt: DefaultBudgetWarnAt}}
+		{Unit: "usd", Per: "person", Period: "month", Max: 10, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Person: "github:Octocat", Max: 5, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Scope: "child", Max: 2, WarnAt: DefaultBudgetWarnAt},
+		{Unit: "usd", Per: "scope", Period: "day", Scope: "child", Binding: "run", Max: 3, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "scope", Period: "day", Scope: "parent", IncludeChildren: true, Max: 30, WarnAt: DefaultBudgetWarnAt}}
 	if !slices.Equal(snap.Settings.Budgets, want) {
 		t.Fatalf("budgets %+v", snap.Settings.Budgets)
 	}
 	if !strings.Contains(string(snap.Normalized), `"budgets"`) || !strings.Contains(string(snap.Normalized), `"person":"github:Octocat"`) {
 		t.Fatalf("budgets not normalized: %s", snap.Normalized)
+	}
+	if again, err := Parse(snap.Normalized); err != nil || !slices.Equal(again.Settings.Budgets, want) {
+		t.Fatalf("normalized budgets %+v, %v", again, err)
 	}
 	plain, err := Validate(example(t, "inheritance"), registry())
 	if err != nil {
@@ -1486,15 +1546,17 @@ func TestBudgets(t *testing.T) {
 		t.Fatal("a config without budgets normalized them, changing its hash")
 	}
 	for name, b := range map[string]map[string]any{
-		"zero max":      {"unit": "usd", "per": "work", "max": 0},
-		"reserved per":  {"unit": "usd", "per": "team", "max": 1},
-		"other period":  {"unit": "usd", "per": "work", "period": "year", "max": 1},
-		"bad unit":      {"unit": "US Dollars", "per": "work", "max": 1},
-		"warn too high": {"unit": "usd", "per": "work", "max": 1, "warn_at": 1},
-		"unknown scope": {"unit": "usd", "per": "scope", "max": 1, "scope": "nowhere"},
-		"scope on all":  {"unit": "usd", "per": "all", "max": 1, "scope": "child"},
-		"bare person":   {"unit": "usd", "per": "person", "max": 1, "person": "octocat"},
-		"person on all": {"unit": "usd", "per": "all", "max": 1, "person": "github:octocat"},
+		"zero max":                {"unit": "usd", "per": "work", "max": 0},
+		"reserved per":            {"unit": "usd", "per": "team", "max": 1},
+		"other period":            {"unit": "usd", "per": "work", "period": "year", "max": 1},
+		"bad unit":                {"unit": "US Dollars", "per": "work", "max": 1},
+		"warn too high":           {"unit": "usd", "per": "work", "max": 1, "warn_at": 1},
+		"unknown scope":           {"unit": "usd", "per": "scope", "max": 1, "scope": "nowhere"},
+		"scope on all":            {"unit": "usd", "per": "all", "max": 1, "scope": "child"},
+		"bare person":             {"unit": "usd", "per": "person", "max": 1, "person": "octocat"},
+		"person on all":           {"unit": "usd", "per": "all", "max": 1, "person": "github:octocat"},
+		"children of every scope": {"unit": "usd", "per": "scope", "max": 1, "include_children": true},
+		"unknown binding":         {"unit": "usd", "per": "all", "max": 1, "binding": "coder"},
 	} {
 		bad := clone(t, m)
 		bad["settings"].(map[string]any)["budgets"] = []any{b}
@@ -1511,12 +1573,12 @@ func TestStartFirst(t *testing.T) {
 		settings = map[string]any{}
 		m["settings"] = settings
 	}
-	settings["start_first"] = []any{map[string]any{"binding": "reviewer"}, map[string]any{"scope": "child", "binding": "coder"}, map[string]any{"scope": "child"}}
+	settings["start_first"] = []any{map[string]any{"binding": "run"}, map[string]any{"scope": "parent", "binding": "run"}, map[string]any{"scope": "child"}}
 	snap, err := Validate(encode(t, m), registry())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []StartFirst{{Binding: "reviewer"}, {Scope: "child", Binding: "coder"}, {Scope: "child"}}
+	want := []StartFirst{{Binding: "run"}, {Scope: "parent", Binding: "run"}, {Scope: "child"}}
 	if !slices.Equal(snap.Settings.StartFirst, want) {
 		t.Fatalf("start_first %+v", snap.Settings.StartFirst)
 	}
@@ -1533,10 +1595,11 @@ func TestStartFirst(t *testing.T) {
 		t.Fatal("a config without start_first normalized it, changing its hash")
 	}
 	for name, list := range map[string][]any{
-		"empty entry":   {map[string]any{}},
-		"unknown scope": {map[string]any{"scope": "nowhere"}},
-		"unknown field": {map[string]any{"kind": "github.issue"}},
-		"repeated":      {map[string]any{"scope": "child"}, map[string]any{"scope": "child"}},
+		"empty entry":     {map[string]any{}},
+		"unknown scope":   {map[string]any{"scope": "nowhere"}},
+		"unknown binding": {map[string]any{"binding": "coder"}},
+		"unknown field":   {map[string]any{"kind": "github.issue"}},
+		"repeated":        {map[string]any{"scope": "child"}, map[string]any{"scope": "child"}},
 	} {
 		bad := clone(t, m)
 		bad["settings"].(map[string]any)["start_first"] = list
@@ -1910,5 +1973,23 @@ func TestVerbatimFieldHoldsNull(t *testing.T) {
 		if !slices.ContainsFunc(diagnostics(t, err), func(d Diagnostic) bool { return d == nullValue(c.path) }) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// An authorization may leave read_scopes out, which is as if it were empty.
+func TestReadScopesMayBeLeftOut(t *testing.T) {
+	doc := func(field string) []byte {
+		return []byte(`{"version":1,"settings":{},"connections":[],"scopes":[{"id":"root","name":"Root","authorization":{"connections":[],"operations":[]` + field + `}}]}`)
+	}
+	without, err := Validate(doc(""), registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := Validate(doc(`,"read_scopes":[]`), registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if without.Hash != with.Hash {
+		t.Fatalf("leaving read_scopes out is another generation: %s", without.Normalized)
 	}
 }

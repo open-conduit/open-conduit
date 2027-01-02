@@ -330,6 +330,17 @@ func parseConfig(data []byte) (c Config, ce *extension.ConfigError, decoded bool
 	return c, ce, true
 }
 
+// workspaceRequest is where c's turns are to run.
+func (c Config) workspaceRequest() modelprovider.Workspace {
+	return modelprovider.Workspace{Branch: c.Branch, Mode: c.WorkspaceMode, Dir: c.Dir}
+}
+
+// sets reports whether a config gives field a value other than an empty string.
+func sets(raw json.RawMessage, field string) bool {
+	var fields map[string]any
+	return json.Unmarshal(raw, &fields) == nil && fields[field] != nil && fields[field] != ""
+}
+
 // sortedKeys are m's keys in order, so diagnostics come in a stable order.
 func sortedKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
@@ -405,6 +416,12 @@ func (c Config) secretVariable(secret string) string {
 // ValidateConfig lets configuration loading reject an invalid binding before
 // any execution is scheduled. secretNames are the binding's selected secrets.
 func (e *Executor) ValidateConfig(raw json.RawMessage, secretNames []string) error {
+	return e.ValidateConfigWithResource(raw, secretNames, false)
+}
+
+// ValidateConfigWithResource is ValidateConfig for a binding that has a resource
+// or doesn't (extension.ResourceConfigValidator).
+func (e *Executor) ValidateConfigWithResource(raw json.RawMessage, secretNames []string, resource bool) error {
 	// Every problem is reported at once: the config's own, then how it
 	// uses the binding's secrets. A dir that has gone fails its own turns
 	// as workspace_unavailable; it must not make the rest of the
@@ -426,6 +443,13 @@ func (e *Executor) ValidateConfig(raw json.RawMessage, secretNames []string) err
 			ce.Add("/secret_env", "reserved_env", "a selected secret's default variable is an OS_* name, which is the toolbelt's own; map it to another name in secret_env")
 		}
 	}
+	modelprovider.CheckSecretVariables(ce, secretNames, c.SecretEnv, func(secret string) string {
+		if c.providerSecret(secret) {
+			return ""
+		}
+		return c.secretVariable(secret)
+	})
+	c.workspaceRequest().Validate(ce, resource)
 	return refuse(ce)
 }
 
@@ -546,13 +570,23 @@ func (e *Executor) SessionPaths() []string { return []string{"projects"} }
 // the launch, which still accepts a grant that lists what was asked for before
 // it (launchConfined) and validation would refuse.
 func (e *Executor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
+	return e.LaunchNeedsPassing(raw, nil)
+}
+
+// LaunchNeedsPassing is LaunchNeeds for a binding whose pass_env names passEnv
+// (extension.PassedEnvLaunchNeeder). A cloud switch among them, or among the
+// config's own pass_env, leaves the host to the launch, which alone can read it.
+// ANTHROPIC_BASE_URL doesn't: a launch asks for the same host whatever it says
+// (modelHosts).
+func (e *Executor) LaunchNeedsPassing(raw json.RawMessage, passEnv []string) extension.SandboxNeeds {
 	c, err := ParseConfig(raw)
 	if err != nil {
 		return extension.SandboxNeeds{}
 	}
 	needs := extension.SandboxNeeds{Write: []string{"{workspace}"}}
 	vars := map[string]string{}
-	if c.bindingVars(vars, nil) == nil && cloudOf(vars) == "" {
+	passed := slices.ContainsFunc(slices.Concat(c.PassEnv, passEnv), func(name string) bool { return cloudEnvs[name] != "" })
+	if c.bindingVars(vars, nil) == nil && cloudOf(vars) == "" && !passed {
 		needs.Hosts = []string{c.apiHost()}
 	}
 	return needs

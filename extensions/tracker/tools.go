@@ -1,6 +1,7 @@
 package tracker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,9 +18,10 @@ import (
 // The agent-facing tracker tools as
 // toolbelt operations, the same for every tracker type. Every handler
 // receives validated authority, reads the Work it serves from durable state
-// and acts only on that Work's issue (or the entry's issues). Comments go
-// through the projector's durable intents, so a retried call never posts
-// twice.
+// and acts on that Work's issue, on the issues of its own scope's entries or,
+// where the scope's authorization allows it, on those of another scope's.
+// Comments go through the projector's durable intents, so a retried call never
+// posts twice.
 
 // Operation suffixes; a tracker's operations are its type plus a suffix.
 const (
@@ -38,15 +40,15 @@ func Operations(typ string) []string { return extension.OperationNames(Declared(
 // operations both.
 func Declared(typ string) []extension.Operation {
 	return []extension.Operation{
-		{Name: typ + OpContext, Summary: "Show the tracker, this Work's issue and its URL, the branch to push, how a PR refers to the issue, the status finishing moves the issue to and where the rules are.",
+		{Name: typ + OpContext, Summary: "Show the tracker and where the rules are and, when this Work is an issue's, the issue and its URL, the branch to push, how a PR refers to the issue and the status finishing moves the issue to.",
 			Input: extension.InputSchema[struct{}]()},
-		{Name: typ + OpIssueView, Summary: "Read an issue with its status, labels and every comment, saying which are by people outside the organisation; this Work's issue unless another is named.",
+		{Name: typ + OpIssueView, Summary: "Read an issue with its status, labels and every comment, saying which are by people outside the organisation: this Work's, another of this project's or, with project, another project's.",
 			Input: extension.InputSchema[issueViewInput]()},
-		{Name: typ + OpIssueComment, Summary: "Comment on this Work's issue, or another issue of the same tracker; a retried call never posts twice.",
+		{Name: typ + OpIssueComment, Summary: "Comment on this Work's issue, another of this project's or, with project, another project's; a retried call never posts twice.",
 			Input: extension.InputSchema[issueCommentInput]()},
-		{Name: typ + OpIssueList, Summary: "List the open issues of this tracker entry (up to 200), to check for one before opening another.",
-			Input: extension.InputSchema[struct{}]()},
-		{Name: typ + OpIssueCreate, Summary: "Open a follow-up issue in the tracker; a retried call never opens it twice.",
+		{Name: typ + OpIssueList, Summary: "List the open issues of this project's tracker or, with project, another project's (up to 200), to check for one before opening another.",
+			Input: extension.InputSchema[issueListInput]()},
+		{Name: typ + OpIssueCreate, Summary: "Open an issue in this project's tracker or, with project, another project's; a retried call never opens it twice.",
 			Input: extension.InputSchema[issueCreateInput]()},
 	}
 }
@@ -71,6 +73,11 @@ type ToolsOptions struct {
 	// Sources returns the registered entries of this type (the host's live registry).
 	Sources func() []Source
 	Now     func() time.Time
+	// MayRead answers whether a scope may read another's issues (its
+	// authorization.read_scopes), and MayFile whether it may also open and
+	// comment on them (authorization.file_scopes), as inproc.Host.Authorize
+	// does. Nil allows no other scope.
+	MayRead, MayFile func(from, to domain.ID) error
 	// Opened declares an issue an agent opened to the host, in the transaction
 	// that records it (inproc.Host.OpenedInTx). Nil declares nothing.
 	Opened func(tx storage.Tx, o extension.Opened) error
@@ -79,19 +86,19 @@ type ToolsOptions struct {
 // opened declares the issue a call opens: as it is asked for, when its key isn't
 // known yet, and again once it is. An issue may start Work in any entry that
 // reads its project, so each one's key for it is declared.
-func (t *Tools) opened(tx storage.Tx, b *bound, id, title string, issue Issue) error {
+func (t *Tools) opened(tx storage.Tx, b *bound, in target, id, title string, issue Issue) error {
 	if t.o.Opened == nil {
 		return nil
 	}
-	o := extension.Opened{ID: id, WorkID: b.work.ID, ExecutionID: b.a.ExecutionID, ScopeID: domain.ID(b.src.Settings.Scope),
+	o := extension.Opened{ID: id, WorkID: b.work.ID, ExecutionID: b.a.ExecutionID, ScopeID: domain.ID(in.src.Settings.Scope),
 		Display: &domain.WorkDisplay{Title: extension.Clip(title, extension.MaxDisplayTitle), Ref: extension.Clip(issue.Key, extension.MaxDisplayRef)}}
 	if issue.Key != "" {
 		o.Display.Links = linkTo(issue.Key, issue.URL)
-		o.Keys = []domain.CorrelationKey{{Source: b.src.Settings.Namespace, ExternalID: IssueKey(issue.Key, "")}}
+		o.Keys = []domain.CorrelationKey{{Source: in.src.Settings.Namespace, ExternalID: IssueKey(issue.Key, "")}}
 		team, _, _ := strings.Cut(issue.Key, "-")
 		for _, s := range t.o.Sources() {
 			reads := slices.ContainsFunc(s.Settings.Keys, func(k string) bool { return strings.EqualFold(k, team) })
-			if s.Settings.Namespace != b.src.Settings.Namespace && reads && len(o.Keys) < extension.MaxOpenedKeys {
+			if s.Settings.Namespace != in.src.Settings.Namespace && reads && len(o.Keys) < extension.MaxOpenedKeys {
 				o.Keys = append(o.Keys, domain.CorrelationKey{Source: s.Settings.Namespace, ExternalID: IssueKey(issue.Key, "")})
 			}
 		}
@@ -175,25 +182,20 @@ func refusal(name string, err error) error {
 	return refuse(name+"_unavailable", "%s could not be reached or answered with an error; try again", name)
 }
 
+// bound is the Work a call serves. Work that is no issue of the tracker's (a
+// job, a thread, another service's issue) has neither src nor issue.
 type bound struct {
 	a     extension.Authority
 	work  domain.Work
 	src   Source
 	issue string
-	// admits is who the entry admits as the config stands now, which the
-	// route reads too, so a view and the route agree about an author.
-	admits func(kind string) bool
 }
 
 func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error) {
 	var w domain.Work
-	var scope domain.Scope
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
 		var err error
-		if w, err = tx.Work(a.WorkID); err != nil {
-			return err
-		}
-		scope, err = tx.Scope(w.ScopeID)
+		w, err = tx.Work(a.WorkID)
 		return err
 	}); err != nil {
 		return nil, extension.ErrUnauthorized
@@ -209,15 +211,120 @@ func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error)
 		}
 		for _, s := range sources {
 			if s.Settings.Scope == string(w.ScopeID) && s.Settings.Namespace == k.Source {
-				admits := s.Settings.Admits
-				if now, ok := settingsFor(t.o.Type, scope, k.Source); ok {
-					admits = now.Admits
-				}
-				return &bound{a: a, work: w, src: s, issue: key, admits: admits}, nil
+				return &bound{a: a, work: w, src: s, issue: key}, nil
 			}
 		}
 	}
-	return nil, refuse("no_issue", "this Work is not a %s issue of a registered entry", t.o.Type)
+	return &bound{a: a, work: w}, nil
+}
+
+// target is what an issue call acts on: an entry and, for a call about one
+// issue, its key. project is the other project the call named, "" for the
+// Work's own.
+type target struct {
+	src          Source
+	key, project string
+}
+
+// target resolves the entry, and with about the issue, that a call means: the
+// Work's own unless it names another of its scope's entries or, with project,
+// of another scope's. To write there (filing) the Work's scope needs that one
+// in its authorization.file_scopes, and to read it file_scopes or read_scopes.
+// A refusal names the grant to add, so the agent can tell its operator.
+func (t *Tools) target(ctx context.Context, b *bound, project, key string, about, filing bool) (target, error) {
+	scope, err := t.scopeNamed(ctx, b, project)
+	if err != nil {
+		return target{}, err
+	}
+	var in target
+	var entries []Source
+	if scope == b.work.ScopeID {
+		if b.issue != "" {
+			entries = append(entries, b.src)
+		}
+	} else {
+		in.project = string(scope)
+		if err := t.allowed(b.work.ScopeID, scope, filing); err != nil {
+			return target{}, err
+		}
+	}
+	for _, s := range t.o.Sources() {
+		if s.Settings.Scope == string(scope) && !slices.ContainsFunc(entries, func(e Source) bool { return e.Settings.Namespace == s.Settings.Namespace }) {
+			entries = append(entries, s)
+		}
+	}
+	if len(entries) == 0 {
+		return target{}, refuse("no_tracker", "project %s has no %s entry registered; name another project with project", scope, t.o.Type)
+	}
+	in.src = entries[0]
+	if !about {
+		return in, nil
+	}
+	if in.key = strings.ToUpper(strings.TrimSpace(key)); in.key == "" {
+		if in.key = b.issue; in.key == "" || in.project != "" {
+			return target{}, refuse("key_required", "name the issue with key: this Work isn't a %s issue of project %s", t.o.Type, scope)
+		}
+		return in, nil
+	}
+	i := slices.IndexFunc(entries, func(s Source) bool { return ValidKey(in.key) && s.Service.Owns(in.key) })
+	if i < 0 {
+		return target{}, refuse("not_found", "%s is not an issue of project %s's %s entries", in.key, scope, t.o.Type)
+	}
+	in.src = entries[i]
+	return in, nil
+}
+
+// allowed refuses scope from the issues of scope to unless the operator's
+// authorization gives it them.
+func (t *Tools) allowed(from, to domain.ID, filing bool) error {
+	may := func(ask func(from, to domain.ID) error) bool { return ask != nil && ask(from, to) == nil }
+	switch {
+	case may(t.o.MayFile), !filing && may(t.o.MayRead):
+		return nil
+	case filing:
+		return refuse("not_allowed", "project %s may not file issues in %s; to allow it, add %q to %s's authorization.file_scopes", from, to, string(to), from)
+	}
+	return refuse("not_allowed", "project %s may not read %s's issues; to allow it, add %q to %s's authorization.file_scopes (or read_scopes)", from, to, string(to), from)
+}
+
+// scopeNamed is the scope a call names by its ID or its name, the Work's own
+// for none. The host shows this extension only the scopes with an entry of it.
+func (t *Tools) scopeNamed(ctx context.Context, b *bound, project string) (domain.ID, error) {
+	project = strings.TrimSpace(project)
+	if project == "" || project == string(b.work.ScopeID) {
+		return b.work.ScopeID, nil
+	}
+	var scopes []domain.Scope
+	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) (err error) {
+		scopes, err = tx.ListScopes()
+		return err
+	}); err != nil {
+		return "", err
+	}
+	i := slices.IndexFunc(scopes, func(s domain.Scope) bool { return string(s.ID) == project })
+	if i < 0 {
+		i = slices.IndexFunc(scopes, func(s domain.Scope) bool { return strings.EqualFold(s.Name, project) })
+	}
+	if i < 0 {
+		return "", refuse("no_project", "no Open Conduit project with a %s entry is called %s; project names one of those, not a team or project in the tracker", t.o.Type, project)
+	}
+	return scopes[i].ID, nil
+}
+
+// admits is who src's entry admits as the config stands now, which the route
+// reads too, so a view and the route agree about an author.
+func (t *Tools) admits(ctx context.Context, src Source) (func(kind string) bool, error) {
+	var scope domain.Scope
+	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) (err error) {
+		scope, err = tx.Scope(domain.ID(src.Settings.Scope))
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if now, ok := settingsFor(t.o.Type, scope, src.Settings.Namespace); ok {
+		return now.Admits, nil
+	}
+	return src.Settings.Admits, nil
 }
 
 func decode(data json.RawMessage, v any) error {
@@ -240,30 +347,29 @@ func intentID(ctx context.Context, b *bound, op string, data json.RawMessage) st
 	return "call/" + string(b.a.ExecutionID) + "/" + op + "/" + digest(string(data))[:24]
 }
 
-// otherIssue resolves an optional issue key argument within the entry.
-func (b *bound) otherIssue(key string) (string, error) {
-	if key == "" {
-		return b.issue, nil
-	}
-	key = strings.ToUpper(strings.TrimSpace(key))
-	if !ValidKey(key) || !b.src.Service.Owns(key) {
-		return "", refuse("not_found", "%s is not an issue of this entry", key)
-	}
-	return key, nil
+// Branch is the branch w works on: the one its workspace was made on, or until
+// it has one, the executors' `agent/{key}` template, whose {key} is the item w is
+// on. So Work that follows other Work on an issue takes over what that pushed.
+func Branch(a extension.Authority, w domain.Work) string {
+	return cmp.Or(a.Line(), "agent/"+extension.ItemOf(w))
 }
 
-// Branch is the branch w works on: the executors' `agent/{key}` template, whose
-// {key} is the item w is on. So Work that follows other Work on an issue takes
-// over what that pushed.
-func Branch(w domain.Work) string { return "agent/" + extension.ItemOf(w) }
-
-func (t *Tools) context(_ context.Context, b *bound, data json.RawMessage) (any, error) {
+func (t *Tools) context(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
 	var in struct{}
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
+	if b.issue == "" {
+		in, err := t.target(ctx, b, "", "", false, false)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"tracker": t.o.Type, "keys": in.src.Settings.Keys, "work": string(b.work.ID), "scope": string(b.work.ScopeID),
+			"note":  "this Work is no issue of this tracker: name the one you mean with key",
+			"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}, nil
+	}
 	out := map[string]any{"tracker": t.o.Type, "issue": b.issue, "issue_url": b.src.Service.IssueURL(b.issue),
-		"ref": b.src.Service.RefFor(b.issue), "branch": Branch(b.work), "work": string(b.work.ID), "scope": string(b.work.ScopeID),
+		"ref": b.src.Service.RefFor(b.issue), "branch": Branch(b.a, b.work), "work": string(b.work.ID), "scope": string(b.work.ScopeID),
 		"rules": "the repository's CLAUDE.md or AGENTS.md (and any rule skills they list)"}
 	// Whether a merge that leaves the issue open is the agent's to finish on:
 	// with a status to move it to, finishing is what moves it. Without one the
@@ -282,14 +388,14 @@ type AuthorView struct {
 	NotAdmitted bool   `json:"not_admitted,omitempty"`
 }
 
-// author is the view of an author. When the connection's own account can't be
+// author is the view of an author on svc's tracker, whose entry admits admits. When the connection's own account can't be
 // read now, one outside the team is shown as that rather than failing the
 // read, since a thread can be read again.
-func (b *bound) author(ctx context.Context, id, kind string) AuthorView {
-	if k, err := outsider(ctx, b.src.Service, id, kind); err == nil {
+func author(ctx context.Context, svc Service, admits func(kind string) bool, id, kind string) AuthorView {
+	if k, err := outsider(ctx, svc, id, kind); err == nil {
 		kind = k
 	}
-	return AuthorView{Kind: kind, Outside: kind != "", NotAdmitted: !b.admits(kind)}
+	return AuthorView{Kind: kind, Outside: kind != "", NotAdmitted: !admits(kind)}
 }
 
 type commentView struct {
@@ -304,7 +410,8 @@ type commentView struct {
 }
 
 type issueViewInput struct {
-	Key string `json:"key,omitempty" doc:"another issue of the same tracker entry to read, such as ABC-123; defaults to this Work's issue"`
+	Key     string `json:"key,omitempty" doc:"the issue to read, such as ABC-123; defaults to this Work's own, when it has one"`
+	Project string `json:"project,omitempty" doc:"another Open Conduit project (its ID or name) whose tracker the issue is in; this project must be allowed to read there"`
 }
 
 func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -312,15 +419,20 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	key, err := b.otherIssue(in.Key)
+	at, err := t.target(ctx, b, in.Project, in.Key, true, false)
 	if err != nil {
 		return nil, err
 	}
-	i, err := b.src.Service.Issue(ctx, key)
+	key, svc := at.key, at.src.Service
+	admits, err := t.admits(ctx, at.src)
 	if err != nil {
 		return nil, err
 	}
-	comments, err := b.src.Service.Comments(ctx, key)
+	i, err := svc.Issue(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	comments, err := svc.Comments(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +442,7 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	}
 	views := []commentView{}
 	for _, c := range comments {
-		v := commentView{ID: c.ID, Author: c.Author, AuthorView: b.author(ctx, c.AuthorID, c.AuthorKind), Bot: c.Bot, URL: c.URL, Body: strings.TrimSpace(c.Body)}
+		v := commentView{ID: c.ID, Author: c.Author, AuthorView: author(ctx, svc, admits, c.AuthorID, c.AuthorKind), Bot: c.Bot, URL: c.URL, Body: strings.TrimSpace(c.Body)}
 		if !c.CreatedAt.IsZero() {
 			v.At = c.CreatedAt.UTC().Format(time.RFC3339)
 		}
@@ -344,8 +456,8 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	}
 	out := map[string]any{"key": key, "title": i.Title, "url": i.URL, "state": state, "status": i.Status, "author": i.Author,
 		"labels": i.Labels, "attrs": i.Attrs, "body": strings.TrimSpace(i.Body), "comments": views,
-		"reply": fmt.Sprintf("call %s {\"body\": …}", t.o.Type+OpIssueComment)}
-	if by := b.author(ctx, i.AuthorID, i.AuthorKind); by.Outside {
+		"reply": fmt.Sprintf("call %s {%s\"body\": …}", t.o.Type+OpIssueComment, at.named(b))}
+	if by := author(ctx, svc, admits, i.AuthorID, i.AuthorKind); by.Outside {
 		out["author_kind"], out["outside_organisation"] = by.Kind, true
 		if by.NotAdmitted {
 			out["not_admitted"] = true
@@ -354,9 +466,23 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	return out, nil
 }
 
+// named are the fields a reply to what in is names it with, "" for the Work's
+// own issue.
+func (in target) named(b *bound) string {
+	out := ""
+	if in.project != "" {
+		out = fmt.Sprintf("\"project\": %q, ", in.project)
+	}
+	if in.project != "" || in.key != b.issue {
+		out += fmt.Sprintf("\"key\": %q, ", in.key)
+	}
+	return out
+}
+
 type issueCommentInput struct {
-	Body string `json:"body" doc:"the comment, in Markdown; must not be empty"`
-	Key  string `json:"key,omitempty" doc:"another issue of the same tracker entry to comment on, such as ABC-123; defaults to this Work's issue"`
+	Body    string `json:"body" doc:"the comment, in Markdown; must not be empty"`
+	Key     string `json:"key,omitempty" doc:"the issue to comment on, such as ABC-123; defaults to this Work's own, when it has one"`
+	Project string `json:"project,omitempty" doc:"another Open Conduit project (its ID or name) whose tracker the issue is in; this project must be allowed to file there"`
 }
 
 func (t *Tools) issueComment(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -367,21 +493,21 @@ func (t *Tools) issueComment(ctx context.Context, b *bound, data json.RawMessage
 	if strings.TrimSpace(in.Body) == "" {
 		return nil, refuse("empty_body", "the body is empty")
 	}
-	key, err := b.otherIssue(in.Key)
+	at, err := t.target(ctx, b, in.Project, in.Key, true, true)
 	if err != nil {
 		return nil, err
 	}
-	intent := Intent{ID: intentID(ctx, b, t.o.Type+OpIssueComment, data), Work: b.work.ID, Issue: key, Body: in.Body, Durable: true}
-	state, err := b.src.Projector.Deliver(ctx, intent)
+	intent := Intent{ID: intentID(ctx, b, t.o.Type+OpIssueComment, data), Work: b.work.ID, Issue: at.key, Body: in.Body, Durable: true}
+	state, err := at.src.Projector.Deliver(ctx, intent)
 	if err != nil && state != StateAttempted && state != StatePending {
 		return nil, err
 	}
 	out := map[string]any{"state": state}
-	if id, url, ok, e := b.src.Projector.IntentComment(ctx, intent.ID); e == nil && ok {
+	if id, url, ok, e := at.src.Projector.IntentComment(ctx, intent.ID); e == nil && ok {
 		out["state"], out["comment_id"], out["url"] = StatePosted, id, url
 		return out, nil
 	}
-	if b.src.Settings.Projection.DryRun {
+	if at.src.Settings.Projection.DryRun {
 		out["state"], out["note"] = "dry_run", "dry run: nothing was posted"
 		return out, nil
 	}
@@ -402,9 +528,17 @@ func (t *Tools) pendingNote(err error) string {
 	return "the comment is being confirmed and will appear once; do not post it again"
 }
 
+type issueListInput struct {
+	Project string `json:"project,omitempty" doc:"another Open Conduit project (its ID or name) whose open issues to list; this Work's project if omitted"`
+}
+
 func (t *Tools) issueList(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
-	var in struct{}
+	var in issueListInput
 	if err := decode(data, &in); err != nil {
+		return nil, err
+	}
+	at, err := t.target(ctx, b, in.Project, "", false, false)
+	if err != nil {
 		return nil, err
 	}
 	type item struct {
@@ -418,7 +552,7 @@ func (t *Tools) issueList(ctx context.Context, b *bound, data json.RawMessage) (
 	out := []item{}
 	cursor := ""
 	for pages := 0; pages < 10; pages++ {
-		page, err := b.src.Service.ListIssues(ctx, t.o.Now(), cursor)
+		page, err := at.src.Service.ListIssues(ctx, t.o.Now(), cursor)
 		if err != nil {
 			return nil, err
 		}
@@ -447,9 +581,10 @@ type createRecord struct {
 // no issue: it is forgotten, and the agent told why, so the call can be made
 // again.
 type issueCreateInput struct {
-	Title  string   `json:"title" doc:"the new issue's title; must not be empty"`
-	Body   string   `json:"body,omitempty" doc:"the new issue's description, in Markdown"`
-	Labels []string `json:"labels,omitempty" doc:"label names to put on the new issue; Linear skips names it does not have and Jira refuses names with spaces"`
+	Title   string   `json:"title" doc:"the new issue's title; must not be empty"`
+	Body    string   `json:"body,omitempty" doc:"the new issue's description, in Markdown"`
+	Labels  []string `json:"labels,omitempty" doc:"label names to put on the new issue; Linear skips names it does not have and Jira refuses names with spaces"`
+	Project string   `json:"project,omitempty" doc:"another Open Conduit project (its ID or name) to open the issue in; this project must be allowed to file there, and that project's own routes decide whether it is worked"`
 }
 
 func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -460,12 +595,16 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	if strings.TrimSpace(in.Title) == "" {
 		return nil, refuse("empty_title", "the title is empty")
 	}
-	if b.src.Settings.Projection.DryRun {
+	at, err := t.target(ctx, b, in.Project, "", false, true)
+	if err != nil {
+		return nil, err
+	}
+	if at.src.Settings.Projection.DryRun {
 		return map[string]any{"state": "dry_run", "note": "dry run: nothing was created"}, nil
 	}
-	ns, key := t.o.Type+".tools."+digest(b.src.Settings.Namespace)[:16], "create/"+digest(intentID(ctx, b, t.o.Type+OpIssueCreate, data))[:40]
+	ns, key := t.o.Type+".tools."+digest(at.src.Settings.Namespace)[:16], "create/"+digest(intentID(ctx, b, t.o.Type+OpIssueCreate, data))[:40]
 	var rec createRecord
-	err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
+	err = t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
 		rec = createRecord{}
 		raw, err := tx.Get(ns, key)
 		if err == nil {
@@ -474,7 +613,7 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 		if !errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
-		if err := t.opened(tx, b, key, in.Title, Issue{}); err != nil {
+		if err := t.opened(tx, b, at, key, in.Title, Issue{}); err != nil {
 			return err
 		}
 		rec = createRecord{State: StateAttempted}
@@ -491,7 +630,7 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	case StateAttempted:
 		return nil, refuse("creation_uncertain", "an earlier identical call may already have created this issue; list the issues to find it rather than creating it again")
 	}
-	issue, err := b.src.Service.CreateIssue(ctx, NewIssue{Title: in.Title, Body: in.Body, Labels: in.Labels})
+	issue, err := at.src.Service.CreateIssue(ctx, NewIssue{Title: in.Title, Body: in.Body, Labels: in.Labels})
 	if err != nil {
 		if !Refused(err) && !Unsent(err) {
 			return nil, refuse("creation_uncertain", "%s's answer was lost, so this issue may have been created; list the issues to find it rather than creating it again", t.o.Type)
@@ -503,7 +642,7 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	}
 	done := createRecord{State: StatePosted, Key: issue.Key, URL: issue.URL}
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
-		if err := t.opened(tx, b, key, in.Title, issue); err != nil {
+		if err := t.opened(tx, b, at, key, in.Title, issue); err != nil {
 			return err
 		}
 		raw, _ := json.Marshal(done)

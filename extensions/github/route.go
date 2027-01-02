@@ -42,11 +42,20 @@ const (
 // or pull_requests route to what those logins opened (dependabot[bot],
 // renovate[bot]), compared without case, and admits them by name in place
 // of the entry's admit.authors (labels and admit.forks still hold); anyone
-// else's falls through to the next route.
+// else's falls through to the next route. Match narrows the same routes to what
+// carries one of its labels, which admits nobody: the entry's labels and authors
+// still decide.
 type RouteConfig struct {
-	Claim   string   `json:"claim,omitempty"`
-	Drafts  bool     `json:"drafts,omitempty"`
-	Authors []string `json:"authors,omitempty"`
+	Claim   string     `json:"claim,omitempty"`
+	Drafts  bool       `json:"drafts,omitempty"`
+	Authors []string   `json:"authors,omitempty"`
+	Match   RouteMatch `json:"match,omitzero"`
+}
+
+// RouteMatch is what an issue or PR must have for a route to claim it. Labels
+// are compared without case, and any one of them is enough.
+type RouteMatch struct {
+	Labels []string `json:"labels,omitempty"`
 }
 
 // ParseRoute decodes and defaults a `github` route's config. Its refusal is an
@@ -69,6 +78,14 @@ func ParseRoute(data []byte) (RouteConfig, error) {
 	}
 	if len(c.Authors) > 0 && c.Claim == ClaimAcks {
 		ce.Add("/authors", "wrong_claim", "authors applies only to claim issues or pull_requests")
+	}
+	if len(c.Match.Labels) > 0 && c.Claim == ClaimAcks {
+		ce.Add("/match", "wrong_claim", "match applies only to claim issues or pull_requests")
+	}
+	for i, l := range c.Match.Labels {
+		if strings.TrimSpace(l) == "" {
+			ce.Add(extension.ConfigPointer("match", "labels", i), "required", "a label has a name")
+		}
 	}
 	for i, a := range c.Authors {
 		if !validLogin(a) {
@@ -95,6 +112,17 @@ func (c RouteConfig) authorSkip(what, author string, other bool) string {
 	return "the " + what + " is by " + author + ", not one of this route's authors (" + strings.Join(c.Authors, ", ") + ")"
 }
 
+// labelSkip says why a route that matches labels leaves what carries these to
+// the next route ("" when one matches, or it names none).
+func (c RouteConfig) labelSkip(what string, labels []string) string {
+	if len(c.Match.Labels) == 0 || slices.ContainsFunc(c.Match.Labels, func(want string) bool {
+		return slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, strings.TrimSpace(want)) })
+	}) {
+		return ""
+	}
+	return "the " + what + " has none of this route's labels (" + strings.Join(c.Match.Labels, ", ") + ")"
+}
+
 // ValidateRoute is the config.Registry validator of a `github` route.
 func ValidateRoute(data json.RawMessage) error {
 	_, err := ParseRoute(data)
@@ -118,6 +146,13 @@ func claimSource(e domain.Event) (string, bool) {
 		return "", false
 	}
 	return e.CorrelationKey.Source, true
+}
+
+// issueClaim is the data of a TypeClaimRequested Event for an issue: its number
+// and the labels it carried, without those the host keeps on it.
+type issueClaim struct {
+	Number int      `json:"number"`
+	Labels []string `json:"labels,omitempty"`
 }
 
 // pullClaim is the context (SchemaClaim) of a PR's Work that a claim by hand
@@ -360,7 +395,8 @@ func askedBy(author, authorType string, byConnection bool) string {
 // matchIssue is an issues route: it creates Work for an admitted issue, or
 // one claimed by hand, and selects that Work's input. With authors it leaves
 // what no author can be read from, a claim by hand and a held issue's Work
-// (which HoldRoute claims under admit.authors), to a route without.
+// (which HoldRoute claims under admit.authors), to a route without. With match it
+// leaves a held issue's Work, whose labels the hold's news doesn't say.
 func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.RouteDecision {
 	e := in.Event.Event
 	if in.Work != nil && in.Work.Kind == WorkKindPull {
@@ -371,6 +407,9 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 	}
 	if in.Work != nil && in.Work.Kind == WorkKindHeld && len(rc.Authors) > 0 {
 		return extension.Skip("a held issue's Work takes input from an issues route without authors")
+	}
+	if in.Work != nil && in.Work.Kind == WorkKindHeld && len(rc.Match.Labels) > 0 {
+		return extension.Skip("a held issue's Work takes input from an issues route without match")
 	}
 	if k := e.CorrelationKey; k != nil {
 		if _, ok := ParseIssueAckKey(k.ExternalID); ok {
@@ -411,6 +450,13 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 		if len(rc.Authors) > 0 {
 			return extension.Skip("a claim by hand doesn't say who opened the issue; an issues route without authors takes it")
 		}
+		var c issueClaim
+		if len(rc.Match.Labels) > 0 && json.Unmarshal(e.Data.Data, &c) != nil {
+			return extension.Skip("the claim's data is unreadable")
+		}
+		if reason := rc.labelSkip("issue", c.Labels); reason != "" {
+			return extension.Skip(reason)
+		}
 		return claimed(in, extension.RouteDecision{Match: true, Kind: WorkKind, RequestedBy: e.Actor, Reason: "claimed by hand"})
 	}
 	if in.Work == nil {
@@ -422,6 +468,9 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 			return extension.Skip("the issue data is unreadable")
 		}
 		if reason := rc.authorSkip("issue", p.Author, p.OtherAccount); reason != "" {
+			return extension.Skip(reason)
+		}
+		if reason := rc.labelSkip("issue", p.Labels); reason != "" {
 			return extension.Skip(reason)
 		}
 		by := askedBy(p.Author, p.AuthorType, p.ByConnection)
@@ -644,6 +693,9 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 			return extension.Skip("the PR is a draft; it is claimed once it is marked ready")
 		}
 		if reason := rc.authorSkip("PR", p.Author, p.OtherAccount); reason != "" {
+			return extension.Skip(reason)
+		}
+		if reason := rc.labelSkip("PR", p.Labels); reason != "" {
 			return extension.Skip(reason)
 		}
 		author := p

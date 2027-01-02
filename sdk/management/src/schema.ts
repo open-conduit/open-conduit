@@ -2857,8 +2857,10 @@ export interface components {
       };
     };
     UsageBudget: {
+      binding?: string;
       counts: components["schemas"]["UsageBudgetCount"][];
       counts_left_out?: number;
+      include_children?: boolean;
       max: number;
       per: string;
       period?: string;

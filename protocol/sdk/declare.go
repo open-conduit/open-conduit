@@ -456,6 +456,10 @@ type CheckOption func(*protocol.CheckDecl)
 // Deep marks a check that also runs a slower, deeper probe on doctor --deep.
 func Deep() CheckOption { return func(d *protocol.CheckDecl) { d.Deep = true } }
 
+// ReadsConfig marks a check that reads nothing but the configuration it is
+// given, so `config check` runs it too (protocol.CheckDecl.Config).
+func ReadsConfig() CheckOption { return func(d *protocol.CheckDecl) { d.Config = true } }
+
 // Check registers a doctor check and declares it. fn returns a detail line,
 // and an error when the check fails.
 func (e *Extension) Check(name string, fn func(ctx context.Context, h *Host, deep bool) (string, error), opts ...CheckOption) *Extension {
@@ -505,6 +509,18 @@ func (e *Extension) IngressType(extType string, lookup func(name string) (extens
 	}
 	e.Manifest.Provides.Extensions = append(e.Manifest.Provides.Extensions, protocol.ExtensionDecl{Type: extType, Ingress: true})
 	e.Manifest.Provides.Families = append(e.Manifest.Provides.Families, families...)
+	return e
+}
+
+// EntryConnection marks an extension type declared before this call as one whose
+// every entry needs a connection of connType
+// (protocol.ExtensionDecl.Connection). The host refuses an entry without one.
+func (e *Extension) EntryConnection(extType, connType string) *Extension {
+	for i := range e.Manifest.Provides.Extensions {
+		if d := &e.Manifest.Provides.Extensions[i]; d.Type == extType {
+			d.Connection = connType
+		}
+	}
 	return e
 }
 

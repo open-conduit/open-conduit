@@ -29,6 +29,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { BackupChunk, BackupFile, BackupStored } from "./backup.ts";
 import { PassThrough } from "node:stream";
 import {
+  ConfigError,
   Code,
   CredentialRefusal,
   OperationError,
@@ -766,9 +767,18 @@ export class TestHost {
     return out;
   }
 
-  /** Checks a config object as config check does: throws the extension's refusal. */
+  /**
+   * Checks a config object as config check does: throws the extension's
+   * refusal, one only by rules added later (ConfigDiagnostic.later) included,
+   * which carries each diagnostic with later set.
+   */
   async validate(kind: string, type: string, config: unknown): Promise<void> {
-    await this.#conn.call("validate", { kind, type, config });
+    const out = (await this.#conn.call("validate", { kind, type, config })) as
+      ValidateResult | undefined;
+    if (out?.later_refusals?.length)
+      throw new ConfigError(
+        out.later_refusals.map((d) => ({ ...d, later: true })),
+      );
   }
 
   /**

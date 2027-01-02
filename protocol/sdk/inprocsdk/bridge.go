@@ -171,6 +171,9 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 					if p.Extensions[i].Type == ct.Type && len(p.Extensions[i].Fields) == 0 {
 						p.Extensions[i].Fields = slices.Clone(ct.Fields)
 					}
+					if p.Extensions[i].Type == ct.Type && ct.Connection != "" {
+						p.Extensions[i].Connection = ct.Connection
+					}
 					if p.Extensions[i].Type == ct.Type && ct.Sources != nil {
 						p.Extensions[i].Sources = true
 					}
@@ -308,7 +311,8 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 		}
 		for i, ch := range c.Checks() {
 			p.Checks[i].Deep = p.Checks[i].Deep || ch.Deep
-			p.Checks[i].Offline = p.Checks[i].Offline || ch.Offline
+			p.Checks[i].Config = p.Checks[i].Config || ch.Config
+			p.Checks[i].Offline = p.Checks[i].Offline || ch.Offline || p.Checks[i].Config
 		}
 	}
 	if t, ok := b.x.(inproc.Targeter); ok && len(p.Targets) == 0 {
@@ -620,6 +624,9 @@ func (b *Bridge) validate(_ context.Context, p protocol.ValidateParams) error {
 	ct, ok := b.types[p.Kind+"/"+p.Type]
 	switch {
 	case p.Kind == protocol.ValidateExecutor:
+		if x, ok := b.ext.Executors[p.Type].(extension.ResourceConfigValidator); ok {
+			return x.ValidateConfigWithResource(p.Config, p.SecretNames, p.Resource)
+		}
 		if x, ok := b.ext.Executors[p.Type].(interface {
 			ValidateConfig(json.RawMessage, []string) error
 		}); ok {

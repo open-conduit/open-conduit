@@ -49,6 +49,7 @@ var (
 	_ inproc.Tasker     = (*Extension)(nil)
 	_ inproc.Router     = (*Extension)(nil)
 	_ inproc.WorkKinder = (*Extension)(nil)
+	_ inproc.Checker    = (*Extension)(nil)
 )
 
 func (*Extension) Name() string { return Type }
@@ -56,8 +57,8 @@ func (*Extension) Name() string { return Type }
 func (*Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{{Kind: protocol.ValidateExtension, Type: Type, Validate: ValidateExtension, Bindings: gateBindings, References: gateReferences, Fields: []protocol.FieldDecl{
 		{Name: "responders", Help: "who may answer, each kind:id or a bare kind", Default: `["operator:local"]`},
-		{Name: "surfaces", Help: "where the question is shown", Default: `["tui"]`},
-		{Name: "gates", Help: `[{"operations": ["github.pr.create"], "for_bindings": ["newbie"], "input": {"role": "write"}, "valid_for": "15m", "label": "Open a PR titled {title}", "confirm": "approve"}]: operations that need approval to run; for_bindings, input and valid_for narrow or lengthen it; label, fields and confirm say how the request reads`},
+		{Name: "surfaces", Help: `does nothing, and can be removed: its only value is ["tui"], and a question is shown wherever it can be answered`},
+		{Name: "gates", Help: `[{"operations": ["github.pr.create"]}]: what needs approval. operations to run, which for_bindings and input narrow and valid_for approves for a while; or Work to start, by kinds or bindings. Who answers, and by when: responders, timeout (default 24h), escalate {responders, timeout}. How the request reads: label, fields, confirm`},
 	}}, {Kind: protocol.ValidateRoute, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateRoute(raw) }}}
 }
 

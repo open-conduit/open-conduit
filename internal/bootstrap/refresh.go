@@ -98,12 +98,13 @@ func (d *daemon) refreshResource(ctx context.Context, a extension.Authority, in 
 	defer context.AfterFunc(d.ctx, cancel)()
 
 	var state runtime.AttemptState
-	var ref, known string
+	var had runtime.WorkResource
+	var known string
 	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) (err error) {
 		if state, err = runtime.AttemptStateInTx(tx, a.ExecutionID); err != nil {
 			return err
 		}
-		if ref, _, err = runtime.WorkResourceInTx(tx, a.WorkID, of); err != nil {
+		if had, err = runtime.WorkResourceInTx(tx, a.WorkID, of); err != nil {
 			return err
 		}
 		known, err = runtime.KnownLatestInTx(tx, a.WorkID, of)
@@ -111,6 +112,7 @@ func (d *daemon) refreshResource(ctx context.Context, a extension.Authority, in 
 	}); err != nil {
 		return domain.Payload{}, err
 	}
+	ref := had.Ref
 	desc, err := d.configs.Resource(state)
 	if err != nil {
 		return domain.Payload{}, err

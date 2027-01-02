@@ -125,8 +125,8 @@ func (*Extension) SetupFlow() extension.Setup { return Setup{} }
 func (*Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateConnection, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateConnection(raw) }, Fields: connectionFields()},
-		{Kind: protocol.ValidateExtension, Type: Type, Ingress: true, Validate: ValidateExtension, Sources: entrySources, Settings: ExtensionSettings, Fields: entryFields()},
-		{Kind: protocol.ValidateRoute, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateRoute(raw) }},
+		{Kind: protocol.ValidateExtension, Type: Type, Connection: Type, Ingress: true, Validate: ValidateExtension, Sources: entrySources, Settings: ExtensionSettings, Fields: entryFields()},
+		{Kind: protocol.ValidateRoute, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateRoute(raw) }, Fields: routeFields()},
 		{Kind: protocol.ValidateAccess, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { _, err := ParseAccess(raw); return err }, Fields: accessFields()},
 	}
 }
@@ -249,11 +249,11 @@ func (x *Extension) registrations(ctx context.Context) View {
 // state per entry, with no service calls), `github_allowance` (what is used of
 // GitHub's hourly allowances, with none either), the configuration checks
 // `github_capability`, `git_bot` and `github_access` (doctor.go, offline
-// too) and, under
+// too), `github_config`, which config check runs as well, and, under
 // check_secrets, `github_auth` (each entry's credentials and those of the
 // connections its scope's bindings name, by reading its repository).
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Run: x.check}, {Run: x.allowanceCheck}, {Offline: true, Run: capabilityCheck}, {Offline: true, Run: gitBotCheck}, {Offline: true, Run: accessCheck}, {Deep: true, Run: x.authCheck}}
+	return []inproc.Check{{Run: x.check}, {Run: x.allowanceCheck}, {Offline: true, Run: capabilityCheck}, {Offline: true, Run: gitBotCheck}, {Offline: true, Run: accessCheck}, configCheck(), {Deep: true, Run: x.authCheck}}
 }
 
 func rank(status string) int {

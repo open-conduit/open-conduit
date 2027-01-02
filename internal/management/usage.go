@@ -51,6 +51,10 @@ type usageBudget struct {
 	ResetsAt string `json:"resets_at,omitempty"`
 	// Person is the one person whose budget it is, if it names one.
 	Person string `json:"person,omitempty"`
+	// Binding is the one binding whose turns it counts, if it names one, and
+	// IncludeChildren says that it counts the scopes below ScopeID too.
+	Binding         string `json:"binding,omitempty"`
+	IncludeChildren bool   `json:"include_children,omitempty"`
 	// Counts are the budget's counts, the most used first, and CountsLeftOut
 	// how many more there are.
 	Counts        []usageBudgetCount `json:"counts"`
@@ -230,13 +234,13 @@ func (u UsageReader) report(ctx context.Context, from, to string, top int, perso
 		return nil, err
 	}
 	for _, b := range budgets {
-		w := usageBudget{Unit: b.Unit, Per: b.Per, Period: b.Period, ScopeID: string(b.ScopeID), Person: b.Person, Max: b.Max, WarnAt: b.WarnAt, Counts: []usageBudgetCount{}, CountsLeftOut: b.LeftOut}
+		w := usageBudget{Unit: b.Unit, Per: b.Per, Period: b.Period, ScopeID: string(b.ScopeID), Person: b.Person, Binding: b.Binding, IncludeChildren: b.IncludeChildren, Max: b.Max, WarnAt: b.WarnAt, Counts: []usageBudgetCount{}, CountsLeftOut: b.LeftOut}
 		if !b.ResetsAt.IsZero() {
 			w.ResetsAt = ts(b.ResetsAt)
 		}
-		// One count of every scope's use would tell a reader of some what the
+		// One count of several scopes' use would tell a reader of some what the
 		// others use.
-		if w.Withheld = b.SpansScopes() && !u.All; w.Withheld {
+		if w.Withheld = b.SpansScopes() && !u.All || b.Unseen; w.Withheld {
 			w.CountsLeftOut = 0
 		} else {
 			for _, n := range b.Counts {

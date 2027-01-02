@@ -119,8 +119,9 @@ func (g GitHubScope) ScopeConfig() map[string]any {
 	requires := obj("toolbelt", "mcp", "inject", true, "resume", true, "workspace", g.Checkout != "")
 	agent := obj("name", "agent", "executor", g.executor(), "connection", g.Connection, "requires", requires,
 		"operations", ops, "secret_names", []string{},
-		"config", obj("playbook", Playbook, "branch", "agent/issue-{number}"))
+		"config", obj("playbook", Playbook))
 	if g.Checkout != "" {
+		agent["config"] = obj("playbook", Playbook, "branch", "agent/issue-{number}")
 		agent["resource"] = obj("provider", "git", "config", obj("checkout", g.Checkout, "mode", "work"))
 	}
 	bindings := []any{agent}

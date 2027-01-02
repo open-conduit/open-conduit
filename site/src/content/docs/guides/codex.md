@@ -47,7 +47,7 @@ All of these are optional and go in the binding's `config`:
 | `sandbox` | What the agent's commands may touch: `danger-full-access` (the default: it pushes branches and calls the network), `workspace-write` or `read-only`. Codex never stops to ask for approval, because nobody is there to answer. |
 | `binary` | The Codex CLI, if it isn't `codex` on the daemon's `PATH`. |
 | `extra_args` | More `codex exec` arguments, such as `["--search"]` for web search. |
-| `timeout_seconds` | The longest a turn may run. |
+| `timeout_seconds` | Ends a turn sooner than the binding's own `timeout_seconds`, beside `config`, which is the setting for how long a turn may run (an hour by default). |
 | `handoff_minutes`, `cold_turns` | As for Claude Code: a turn more than `handoff_minutes` (55) after the last starts a new thread from the agent's handoff note, unless `cold_turns` is `resume`. |
 | `handoff_tokens` | Once a turn ends with more context than this, the next turn starts a new thread from the agent's handoff note instead of resuming (default 200000; 0 always resumes). |
 | `auto_compact_tokens` | Where Codex compacts a thread in the middle of a turn (default 250000; 0 leaves Codex's own threshold). |

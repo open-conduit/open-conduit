@@ -425,3 +425,50 @@ func TestAccessIssuesAnotherProjectWorks(t *testing.T) {
 		})
 	}
 }
+
+// A binding's access may list the workflows it starts in a repository, in place
+// of those its entry lists for every binding: fewer, others, or none. Without a
+// list of its own the entry's holds.
+func TestAccessListsItsOwnWorkflows(t *testing.T) {
+	for name, c := range map[string]struct {
+		workflows string // the binding's, "" for none of its own
+		starts    map[string]bool
+	}{
+		"the entry's":  {"", map[string]bool{"lint.yml": true, "deploy.yml": false}},
+		"its own":      {`,"workflows":["deploy.yml"]`, map[string]bool{"lint.yml": false, "deploy.yml": true}},
+		"none at all ": {`,"workflows":[]`, map[string]bool{"lint.yml": false, "deploy.yml": false}},
+	} {
+		t.Run(strings.TrimSpace(name), func(t *testing.T) {
+			l := newAccessLab(t, nil, nil, gh.OpWorkflowRun)
+			sources := l.opts.Sources()
+			for i := range sources {
+				sources[i].Settings.Workflows = []string{"lint.yml"}
+			}
+			for w := range c.starts {
+				l.fake.AddWorkflow(w)
+			}
+			a := l.authority()
+			a.Access = json.RawMessage(`{"repos":[{"repo":"` + repo + `","operations":["github.workflow.run"]` + c.workflows + `}]}`)
+			for w, want := range c.starts {
+				out, err := l.callAs(t, a, gh.OpWorkflowRun, `{"workflow":"`+w+`","repo":"`+repo+`"}`)
+				if (err == nil) != want || err != nil && !strings.Contains(err.Error(), "workflow_not_allowed") {
+					t.Errorf("%s: %v, %v", w, out, err)
+				}
+			}
+		})
+	}
+}
+
+// A toolset in an access list allows the operations it holds, and no others.
+func TestAccessTakesToolsets(t *testing.T) {
+	a, err := gh.ParseAccess(json.RawMessage(`{"repos":[{"repo":"` + repo + `","operations":["@github.author","github.git.read"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := a.Repos[0].Operations
+	for op, want := range map[string]bool{gh.OpPRCreate: true, gh.OpGitRead: true, gh.OpPRMerge: false, extension.ReadContext: false} {
+		if slices.Contains(ops, op) != want {
+			t.Errorf("%s allowed: %v, want %v (%v)", op, !want, want, ops)
+		}
+	}
+}

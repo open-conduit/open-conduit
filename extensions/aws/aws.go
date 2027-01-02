@@ -131,12 +131,12 @@ func Build(o Options) *sdk.Extension {
 		{Name: SecretAccessKeyID, Help: "the base identity's access key ID (with secret_access_key); without both, the daemon's own AWS identity", Secret: true},
 		{Name: SecretSecretAccessKey, Help: "the base identity's secret access key", Secret: true},
 	}}}
-	ext.Manifest.Provides.Extensions = []protocol.ExtensionDecl{{Type: Name, Fields: []protocol.FieldDecl{
+	ext.Manifest.Provides.Extensions = []protocol.ExtensionDecl{{Type: Name, Connection: Name, Fields: []protocol.FieldDecl{
 		{Name: "accounts", Help: "the 12-digit AWS account IDs a role may be in; a role in any other account is refused, at validation and at the call", Required: true},
 		{Name: "roles", Help: `[{"name": "read", "arn": "arn:aws:iam::111122223333:role/agent-read", "for_bindings": ["helper"]}]: the roles a run may get credentials for, each only for the bindings it names. Optional: duration, 15m (default) to 12h; tag_session, sends scope, binding and Work as session tags (needs sts:TagSession); external_id; models, the Bedrock models doctor --check-secrets calls once each`, Required: true},
 	}}}
 	ext.Manifest.Provides.RunEnvironment = true
-	ext.Manifest.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: SecretScheme, Summary: "an AWS Secrets Manager secret's name or ARN, with #key for one field of a JSON secret, read with the daemon's own AWS identity", Writable: true}}
+	ext.Manifest.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: SecretScheme, Summary: "an AWS Secrets Manager secret's name or ARN, with #key for one field of a JSON secret, read with the daemon's own AWS identity", Writable: true, StoreConfig: true}}
 	keys := (&Ambient{Getenv: o.Getenv, Now: o.Now}).Keys
 	if o.Ambient != nil {
 		keys = o.Ambient("")
@@ -153,6 +153,8 @@ func Build(o Options) *sdk.Extension {
 	ext.Check(Name, st.check)
 	ext.Check(Name+"-roles", st.checkRoles, sdk.Deep())
 	ext.Check(Name+"-models", st.checkModels, sdk.Deep())
+	ext.Manifest.Provides.Checks = append(ext.Manifest.Provides.Checks, protocol.CheckDecl{Name: Name + "-config", Config: true})
+	ext.CheckRuns = map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){Name + "-config": configCheck(reviewConfig)}
 	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
 		switch p.Kind {
 		case protocol.ValidateConnection:
@@ -160,6 +162,8 @@ func Build(o Options) *sdk.Extension {
 				return err
 			}
 			return checkConnectionSecrets(p.SecretNames)
+		case protocol.ValidateSecretStore:
+			return validateStoreConfig(p.Config)
 		case protocol.ValidateBackupDestination:
 			_, err := ParseS3Config(p.Config)
 			return err

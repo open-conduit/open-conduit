@@ -90,6 +90,19 @@ type Settings struct {
 	States []string
 }
 
+// attributes are what Client.issue gives an issue.
+func attributes() tracker.Attributes {
+	return tracker.Attributes{Key: "team", Own: []string{"creator", "team", "project", "statetype", "priority", "estimate", "cycle", "assignee", "parent"},
+		Reads: func(entry json.RawMessage) (keys, fields []string) {
+			var c struct{ Teams []string }
+			if json.Unmarshal(entry, &c) != nil {
+				return nil, nil
+			}
+			keys, _ = tracker.SplitKeys(c.Teams, teamPattern)
+			return keys, nil
+		}}
+}
+
 // ParseExtension decodes, validates and defaults an entry. Its refusal is an
 // *extension.ConfigError naming every field that is wrong.
 func ParseExtension(data []byte, secretNames []string) (Settings, error) {

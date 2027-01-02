@@ -33,6 +33,17 @@ func TestParseConfig(t *testing.T) {
 	}
 }
 
+// The host checks the reporters of an entry against its scope's bindings.
+func TestReportersAreTheEntrysBindings(t *testing.T) {
+	names := func(raw string) string { return strings.Join(New().Types()[0].Bindings(json.RawMessage(raw)), ",") }
+	if got := names(`{"sources":[{"name":"a","reporters":["watcher","poller"]},{"name":"b","reporters":["poller","script"]}]}`); got != "watcher,poller,script" {
+		t.Errorf("bindings %q", got)
+	}
+	if got := names(`{"sources":[]}`); got != "" {
+		t.Errorf("bindings of an entry the validator refuses: %q", got)
+	}
+}
+
 func scope() domain.Scope {
 	meta := `{"extensions":[{"type":"observe","config":{"sources":[{"name":"slack-help","reporters":["watcher"]},{"name":"forms","reporters":["watcher","poller"]}]}},{"type":"observe","config":{"sources":[{"name":"slack-help","reporters":["poller"]}]}}]}`
 	return domain.Scope{ID: "help", Config: domain.Payload{Data: []byte(meta)}}

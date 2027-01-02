@@ -162,15 +162,17 @@ type lease struct {
 	Repository string                  `json:"repository,omitempty"`
 	// Site is the site the workspace is at (Resource.Site), "" for the
 	// host: Path is a path there.
-	Site          string   `json:"site,omitempty"`
-	Path          string   `json:"path"`
-	Remote        string   `json:"remote"`
-	Base          string   `json:"base,omitempty"`
-	Branch        string   `json:"branch,omitempty"`
-	Sign          bool     `json:"sign,omitempty"`
-	DotEnv        bool     `json:"dotenv,omitempty"`
-	Copy          []string `json:"copy,omitempty"`
-	RetainSeconds int64    `json:"retain_seconds"`
+	Site   string   `json:"site,omitempty"`
+	Path   string   `json:"path"`
+	Remote string   `json:"remote"`
+	Base   string   `json:"base,omitempty"`
+	Branch string   `json:"branch,omitempty"`
+	Sign   bool     `json:"sign,omitempty"`
+	DotEnv bool     `json:"dotenv,omitempty"`
+	Copy   []string `json:"copy,omitempty"`
+	// RetainSeconds is the config's retain_failed_seconds; 0 keeps no failed
+	// run's workspace (retention).
+	RetainSeconds int64 `json:"retain_seconds"`
 	// ReadOnly says every run that had the workspace was signed in only to
 	// read (extension.ResourceAcquisition.ReadOnly), so nothing in it is work
 	// to keep: it isn't retained for what it holds, or reported lost.
@@ -229,6 +231,16 @@ func (l lease) whole() bool {
 		return len(l.Holders) > 0 && (l.Site != "" || !l.RetentionOver)
 	}
 	return true
+}
+
+// retention is how long the workspace stays once it is retained. With a
+// RetainSeconds of 0 one is only ever retained for what would go with it, or
+// for an owner the host doesn't know, and that is kept for the default time.
+func (l lease) retention() time.Duration {
+	if l.RetainSeconds == 0 {
+		return defaultRetainSeconds * time.Second
+	}
+	return time.Duration(l.RetainSeconds) * time.Second
 }
 
 // making records that a workspace is about to be made at the lease's path, and
@@ -528,7 +540,11 @@ const remadeReadNote = "Anything you wrote in it is gone."
 func resource(l lease, w workspace) extension.Resource {
 	w.Mode, w.Dir, w.Remote, w.Base, w.Branch = l.Mode, l.Path, l.Remote, l.Base, l.Branch
 	data, _ := json.Marshal(w)
-	res := extension.Resource{Kind: "workspace", Created: w.created || w.unused, RemadeNote: remadeNote, Snapshot: w.snapshot, Latest: w.latest, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
+	line := ""
+	if perWork(l.Mode) {
+		line = l.Branch
+	}
+	res := extension.Resource{Kind: "workspace", Line: line, Created: w.created || w.unused, RemadeNote: remadeNote, Snapshot: w.snapshot, Latest: w.latest, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
 	// The host-side needs make directories in the clone, which for one at
 	// a site would put them on the host.
 	if l.Site != "" {
@@ -1250,7 +1266,7 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 	now := p.o.Now()
 	retain := func(code string) error {
 		l.State, l.Code = stateRetained, code
-		l.RetainUntil = now.Add(time.Duration(l.RetainSeconds) * time.Second).UTC()
+		l.RetainUntil = now.Add(l.retention()).UTC()
 		report.Retained++
 		report.Attention = append(report.Attention, extension.ResourceLeaseReport{Ref: l.Ref, Mode: l.Mode, State: l.State, Code: code, RetainUntil: l.RetainUntil})
 		return p.save(&l)
@@ -1329,6 +1345,10 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 			report.Released++
 			return remove()
 		case st.ExecutionDone:
+			if l.RetainSeconds == 0 {
+				report.Released++
+				return remove()
+			}
 			return retain("failed_run")
 		}
 	case extension.ResourceWork, ModeClone:
@@ -1339,6 +1359,10 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 			report.Released++
 			return remove()
 		case st.WorkDone:
+			if l.RetainSeconds == 0 {
+				report.Released++
+				return remove()
+			}
 			return p.retainChecked(ctx, &l, "failed_work", retain, report)
 		}
 	}

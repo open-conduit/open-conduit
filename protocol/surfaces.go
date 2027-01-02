@@ -73,8 +73,8 @@ const (
 	// ValidateExecutorNeeds asks an executor declared with launch_needs
 	// what every confined launch of a binding config needs
 	// (extension.LaunchNeeder). Type is the executor, Config the binding's
-	// executor config; the answer is a ValidateResult whose Needs are the
-	// needs, nil for none.
+	// executor config and PassEnv the names in the binding's pass_env; the
+	// answer is a ValidateResult whose Needs are the needs, nil for none.
 	ValidateExecutorNeeds = "executor_needs"
 	// ValidateExecutorFolder adapts a binding from an included folder's
 	// config, for an executor declared with folder_config. Type is the
@@ -122,11 +122,18 @@ const (
 	// ValidateAccess checks a binding's access config for an extension that
 	// declares access (Provides.Access). Type is the extension's name.
 	ValidateAccess = "access"
+	// ValidateSecretStore checks the operator's config for a secret scheme's
+	// store (settings.secret_store.config), for a scheme declared with
+	// store_config. Type is the scheme.
+	ValidateSecretStore = "secret_store"
 )
 
 // ValidateParams asks the extension to check one opaque config object of
 // one of its declared types. The answer is an empty object, or a refusal
-// with CodeInvalid whose message the host never echoes into diagnostics.
+// with CodeInvalid whose message the host never echoes into diagnostics. A
+// refusal only by rules the extension added later is an answer with
+// ValidateResult.LaterRefusals instead, so that a config applied before them
+// still loads.
 type ValidateParams struct {
 	Kind        string          `json:"kind"`
 	Type        string          `json:"type"`
@@ -137,8 +144,9 @@ type ValidateParams struct {
 	// Mode is the resource mode the binding's executor requests, for kind
 	// resource_sandbox only ("" for the resource config's default).
 	Mode string `json:"mode,omitempty"`
-	// Folder and Resource are, for kind executor_folder only, the included
-	// folder a binding comes from and whether it has a resource.
+	// Folder is, for kind executor_folder only, the included folder a binding
+	// comes from, and Resource, for that kind and executor, whether it has a
+	// resource.
 	Folder   string `json:"folder,omitempty"`
 	Resource bool   `json:"resource,omitempty"`
 	// Entry is, for kind sources only, the entry as configure would send it.
@@ -149,6 +157,14 @@ type ValidateParams struct {
 	// policy alone: a daemon validates every policy when it loads its config,
 	// and must not refuse one because a warning failed or was slow.
 	Warnings bool `json:"warnings,omitempty"`
+	// Needs, for kind sandbox only, asks which of them a valid policy could
+	// never satisfy as well (ValidateResult.Shortfall). They are what the
+	// binding's executor says its every launch needs.
+	Needs *SandboxNeeds `json:"needs,omitempty"`
+	// PassEnv, for kind executor_needs only, are the names in the binding's
+	// pass_env. A need that the value of one could change isn't one of every
+	// launch (extension.PassedEnvLaunchNeeder).
+	PassEnv []string `json:"pass_env,omitempty"`
 }
 
 // ValidateResult is the answer to validate: empty for a check, the mode
@@ -212,10 +228,20 @@ type ValidateResult struct {
 	References []extension.ConfigReference `json:"references,omitempty"`
 	// Operations are the entry operations a valid entry declares.
 	Operations []extension.EntryOperationDecl `json:"operations,omitempty"`
+	// Shortfall answers kind sandbox when it is asked with Needs
+	// (extension.SandboxShortfaller).
+	Shortfall []string `json:"shortfall,omitempty"`
 	// Site answers ValidateResourceSite.
 	Site bool `json:"site,omitempty"`
 	// Sources answers ValidateSources.
 	Sources []Source `json:"sources,omitempty"`
+	// LaterRefusals are what refuses the object by rules the extension added
+	// after accepting configs that break them, when nothing else does
+	// (extension.ConfigDiagnostic.Later). The host refuses a config being
+	// applied for them and loads one that was applied before, for which it
+	// needs the rest of the answer. A host that doesn't know them accepts the
+	// object, as it did before the rules.
+	LaterRefusals []ConfigDiagnostic `json:"later_refusals,omitempty"`
 }
 
 // DescribeLine is one thing a config object sets up: a named element of

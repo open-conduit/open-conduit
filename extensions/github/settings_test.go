@@ -36,6 +36,12 @@ func TestExtensionSettings(t *testing.T) {
 			t.Fatalf("failure_comment of %d bytes: %+v %v", len(text), s.FailureComment, err)
 		}
 	}
+	for reasons, path := range map[string]string{`{"auth":"The key was refused."}`: "", `{"Not a code":"x"}`: "/failure_comment/reasons/Not a code", `{"auth":" "}`: "/failure_comment/reasons/auth"} {
+		_, err := ParseExtension(json.RawMessage(`{"namespace":"github/o/r","scope":"eng","repo":"o/r","failure_comment":{"reasons":`+reasons+`}}`), nil)
+		if d := extension.ConfigDiagnostics(err); (path == "") != (err == nil) || path != "" && (len(d) != 1 || d[0].Path != path) {
+			t.Fatalf("reasons %s: %+v %v", reasons, d, err)
+		}
+	}
 	if ExtensionSettings(json.RawMessage(`{"repo":1}`)) != nil {
 		t.Fatal("settings of a rejected config")
 	}

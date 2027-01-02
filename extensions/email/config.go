@@ -273,6 +273,12 @@ type ExtensionConfig struct {
 	// Send lists the bindings whose Work may begin a thread (email.send), and
 	// whom each may write to. Without it nothing is sent but answers.
 	Send []SendGrant `json:"send,omitempty"`
+	// Read, when given, lists the only bindings whose Work may read the entry's
+	// mail outside its own thread (email.list, email.read and email.file), and
+	// to which of the entry's addresses. Without it, every binding of the scope
+	// that is granted those operations may read all of it; an empty list leaves
+	// each Work its own thread.
+	Read *[]ReadGrant `json:"read,omitempty"`
 	// HistoryHours is how long the log of mail is kept, and so how far back
 	// email.list reads (default 336, 14 days).
 	HistoryHours int `json:"history_hours,omitempty"`
@@ -287,6 +293,14 @@ type ExtensionConfig struct {
 type SendGrant struct {
 	Binding string   `json:"binding"`
 	To      []string `json:"to"`
+}
+
+// ReadGrant lets a binding's Work read the mail sent to some of the entry's
+// addresses, whichever thread it is in.
+type ReadGrant struct {
+	Binding string `json:"binding"`
+	// Addresses are among the entry's own; without any, it is all of them.
+	Addresses []string `json:"addresses,omitempty"`
 }
 
 // Defaults of an entry.
@@ -329,7 +343,10 @@ type Settings struct {
 	FailureText    string
 	FailureTexts   map[string]string
 	// Send is whom each binding may write to first, in lower case.
-	Send    map[string][]string
+	Send map[string][]string
+	// Read is which of the entry's addresses each binding may read the mail of,
+	// in lower case; nil is every binding, and all of them.
+	Read    map[string][]string
 	History time.Duration
 	// Poll is the entry's own reading interval, zero for the default.
 	Poll   time.Duration
@@ -394,6 +411,7 @@ func ParseExtension(data []byte) (Settings, error) {
 	}
 	s.readFailureReplies(ce, c.FailureReplies)
 	s.readSend(ce, c.Send)
+	s.readRead(ce, c.Read)
 	return s, ce.RefusedAs(errExtension)
 }
 
@@ -445,6 +463,43 @@ func (s *Settings) readSend(ce *extension.ConfigError, grants []SendGrant) {
 		}
 		s.Send[g.Binding] = readAddresses(ce, at+"/to", g.To)
 	}
+}
+
+func (s *Settings) readRead(ce *extension.ConfigError, grants *[]ReadGrant) {
+	if grants == nil {
+		return
+	}
+	if len(*grants) > 100 {
+		ce.Add("/read", "too_many_bindings", "read must list at most 100 bindings")
+	}
+	s.Read = map[string][]string{}
+	for i, g := range *grants {
+		at := extension.ConfigPointer("read", i)
+		if !idPattern.MatchString(g.Binding) {
+			ce.Add(at+"/binding", "invalid_binding", "each read entry must name a binding")
+		} else if _, dup := s.Read[g.Binding]; dup {
+			ce.Add(at+"/binding", "duplicate_binding", "another read entry names this binding; give each binding one")
+		}
+		if g.Addresses != nil && len(g.Addresses) == 0 {
+			ce.Add(at+"/addresses", "invalid_addresses", "addresses must list some of the entry's addresses; leave it out for all of them")
+		}
+		own := readAddresses(ce, at+"/addresses", g.Addresses)
+		for j, a := range g.Addresses {
+			if c := canonicalAddress(a); c != "" && !s.Owns(c) {
+				ce.Add(at+extension.ConfigPointer("addresses", j), "address_not_the_entrys", "the entry's addresses doesn't list this one, so it has no mail to read")
+			}
+		}
+		if len(g.Addresses) == 0 {
+			own = s.Addresses
+		}
+		s.Read[g.Binding] = own
+	}
+}
+
+// MayRead reports whether Work running on binding may read the entry's mail to
+// address that is in another thread than its own.
+func (s Settings) MayRead(binding, address string) bool {
+	return s.Read == nil || slices.Contains(s.Read[binding], address)
 }
 
 // MayWrite reports whether Work running on binding may begin a thread with
@@ -545,6 +600,18 @@ func (s Settings) SendsFrom(writtenTo string) string {
 func ValidateExtension(data json.RawMessage, _ []string) error {
 	_, err := ParseExtension(data)
 	return err
+}
+
+// entryBindings are the bindings an entry names, each once: those that may
+// write first or read its mail (inproc.ConfigType.Bindings).
+func entryBindings(data json.RawMessage) []string {
+	s, err := ParseExtension(data)
+	if err != nil {
+		return nil
+	}
+	names := slices.Concat(slices.Collect(maps.Keys(s.Send)), slices.Collect(maps.Keys(s.Read)))
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // RouteConfig is an `email` route's config.

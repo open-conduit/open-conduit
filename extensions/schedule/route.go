@@ -84,14 +84,10 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 	default:
 		return extension.Skip("not a trigger of the job's own source or an operator"), nil
 	}
-	declared := false
-	for _, s := range Entries(in.Scope) {
-		if s.Namespace != key.Source {
-			continue
-		}
-		_, declared = s.Job(name)
-	}
-	if !declared {
+	if !slices.ContainsFunc(Entries(in.Scope), func(s Settings) bool {
+		_, declared := s.Job(name)
+		return declared && s.Namespace == key.Source
+	}) {
 		return extension.Skip("job " + name + " is not declared"), nil
 	}
 	if len(in.Route.Config.Data) > 0 {

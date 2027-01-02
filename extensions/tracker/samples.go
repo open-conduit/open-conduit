@@ -3,6 +3,7 @@ package tracker
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"time"
 
@@ -13,12 +14,20 @@ import (
 // Sample Events for a route trace ("Suppose…"), one set per entry of the
 // tracker's type in the scope, written as the entry's normalizer would
 // produce them for issue ENG-1. A new issue carries a required label and
-// the first value of each attribute the route's match asks for, so it
-// traces as the route's own kind of issue.
+// the first value of each attribute the route's match asks for, of those the
+// entry's issues can have, so it traces as the route's own kind of issue, and
+// as left alone when the entry reads none of that kind.
 
 var _ extension.RouteSampler = Route{}
 
-func (r Route) scopeSettings(scope domain.Scope) []Settings {
+// sampled is an entry and what its config says of its issues
+// (Attributes.Reads).
+type sampled struct {
+	Settings
+	keys, fields []string
+}
+
+func (r Route) scopeSettings(scope domain.Scope) []sampled {
 	var meta struct {
 		Extensions []struct {
 			Type   string          `json:"type"`
@@ -28,13 +37,14 @@ func (r Route) scopeSettings(scope domain.Scope) []Settings {
 	if len(scope.Config.Data) == 0 || json.Unmarshal(scope.Config.Data, &meta) != nil {
 		return nil
 	}
-	var out []Settings
+	var out []sampled
 	for _, x := range meta.Extensions {
 		if x.Type != r.Type {
 			continue
 		}
 		if s, err := ParseLenient(r.Type, x.Config); err == nil && s.Scope == string(scope.ID) {
-			out = append(out, s)
+			keys, fields := r.Attributes.reads(x.Config)
+			out = append(out, sampled{s, keys, fields})
 		}
 	}
 	return out
@@ -61,6 +71,9 @@ func (r Route) Samples(_ context.Context, in extension.SampleInput) []extension.
 	var out []extension.RouteSample
 	all := r.scopeSettings(scope)
 	for _, s := range all {
+		send := func(typ, schema string, payload any) domain.Event {
+			return sampleEvent(s.Settings, typ, schema, payload)
+		}
 		id := func(id string) string {
 			if len(all) > 1 {
 				return s.Namespace + "/" + id
@@ -78,7 +91,14 @@ func (r Route) Samples(_ context.Context, in extension.SampleInput) []extension.
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			v := match[n][0]
+			values := match[n]
+			if n == r.Attributes.Key {
+				values = slices.DeleteFunc(slices.Clone(values), func(v string) bool { return unread(s.keys, v) })
+			}
+			if len(values) == 0 || r.Attributes.Field != nil && !r.Attributes.own(n) && !slices.Contains(s.fields, n) {
+				continue
+			}
+			v := values[0]
 			switch n {
 			case "labels":
 				issue.Labels = append(issue.Labels, v)
@@ -91,10 +111,10 @@ func (r Route) Samples(_ context.Context, in extension.SampleInput) []extension.
 			}
 		}
 		out = append(out,
-			extension.RouteSample{ID: id("issue-opened"), Title: "A new issue is opened", Event: sampleEvent(s, t.IssueOpen, t.SchemaIssue, issue)},
-			extension.RouteSample{ID: id("comment"), Title: "Someone comments on an issue being worked", Event: sampleEvent(s, t.CommentHuman, t.SchemaComment,
+			extension.RouteSample{ID: id("issue-opened"), Title: "A new issue is opened", Event: send(t.IssueOpen, t.SchemaIssue, issue)},
+			extension.RouteSample{ID: id("comment"), Title: "Someone comments on an issue being worked", Event: send(t.CommentHuman, t.SchemaComment,
 				CommentPayload{Issue: "ENG-1", ID: "comment-1", Author: "Example Person", Body: "Could you also cover the edge case?", CreatedAt: now, UpdatedAt: now})},
-			extension.RouteSample{ID: id("issue-closed"), Title: "An issue being worked is closed", Event: sampleEvent(s, t.IssueClosed, t.SchemaIssue,
+			extension.RouteSample{ID: id("issue-closed"), Title: "An issue being worked is closed", Event: send(t.IssueClosed, t.SchemaIssue,
 				IssuePayload{Key: "ENG-1", Title: "Example issue", State: "closed", Labels: []string{}, CreatedAt: now})},
 		)
 	}

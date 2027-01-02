@@ -32,13 +32,14 @@ var (
 	_ inproc.Starter    = (*Extension)(nil)
 	_ inproc.Tooled     = (*Extension)(nil)
 	_ inproc.EntryGated = (*Extension)(nil)
+	_ inproc.Checker    = (*Extension)(nil)
 )
 
 func (*Extension) Name() string { return Type }
 
 func (*Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
-		{Kind: protocol.ValidateExtension, Type: Type, Validate: ValidateExtension, Fields: []protocol.FieldDecl{
+		{Kind: protocol.ValidateExtension, Type: Type, Validate: ValidateExtension, Bindings: reporters, Fields: []protocol.FieldDecl{
 			{Name: "sources", Help: `[{"name": "slack-help", "reporters": ["watcher"]}]: each source and the bindings that may report for it`, Required: true},
 		}},
 		{Kind: protocol.ValidateRoute, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateRoute(raw) }, Fields: []protocol.FieldDecl{

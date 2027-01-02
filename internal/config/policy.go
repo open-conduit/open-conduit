@@ -423,7 +423,7 @@ func smallest(a, b int) int {
 // budget and the one for each person do, so a policy's ceiling on each person is
 // on whatever the config gives anyone.
 func sameBudget(a, b Budget) bool {
-	return a.Unit == b.Unit && a.Per == b.Per && a.Period == b.Period && a.Scope == b.Scope
+	return a.counted() == b.counted()
 }
 
 // clamp makes the snapshot's effective limits fit the policy and adds its

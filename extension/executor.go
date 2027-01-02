@@ -566,13 +566,33 @@ func ValidSessionPath(p string) bool {
 // left out; a ~ path is ignored, since ~ in a grant is the daemon's own
 // home on the host, which the executor never writes in a container.
 // Config check compares them with
-// a binding's container grant (ContainerShortfall), so a binding whose
+// a binding's container grant (ContainerShortfall) and has its sandbox's
+// provider do so (SandboxShortfaller), so a binding whose
 // grant could never satisfy its executor is refused at validate rather than
 // at its first launch with sandbox_denied. It reports only what holds for
 // every launch, and nothing for a config it can't read: a need it leaves
 // out is still checked at launch.
 type LaunchNeeder interface {
 	LaunchNeeds(config json.RawMessage) SandboxNeeds
+}
+
+// PassedEnvLaunchNeeder is optional, for a LaunchNeeder whose needs can turn on
+// a variable of the daemon's that the binding's pass_env names, such as one
+// that moves its model's API to another host. passEnv are those names. Config
+// check can't see their values, which only a launch has, so a need that one of
+// them could change doesn't hold for every launch and is left out.
+type PassedEnvLaunchNeeder interface {
+	LaunchNeeder
+	LaunchNeedsPassing(config json.RawMessage, passEnv []string) SandboxNeeds
+}
+
+// LaunchNeedsOf asks n what every confined launch of a binding config needs,
+// with the names in the binding's pass_env when n goes by them.
+func LaunchNeedsOf(n LaunchNeeder, config json.RawMessage, passEnv []string) SandboxNeeds {
+	if p, ok := n.(PassedEnvLaunchNeeder); ok {
+		return p.LaunchNeedsPassing(config, passEnv)
+	}
+	return n.LaunchNeeds(config)
 }
 
 // InteractiveLauncher is optional. InteractiveLaunch returns the command

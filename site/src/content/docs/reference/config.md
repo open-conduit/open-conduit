@@ -106,7 +106,7 @@ Each entry of `scopes`.
 | `id` | string | yes |  | Stable scope ID. |
 | `limits` | object |  |  | Limits that narrow the parent's. |
 | `name` | string | yes |  | Display name. |
-| `parent` | string |  |  | Parent scope; a child inherits its bindings, routes, extensions and authorization, and can only narrow them. |
+| `parent` | string |  |  | Parent scope; a child inherits its bindings, routes, extensions and authorization, and can only narrow them. An entry that brings a source's events in (a GitHub repository, a Slack workspace, a schedule) stays with the parent. |
 | `routes` | array of [route](#routes) |  |  | Event routes. |
 | `secret_refs` | object |  |  | Scope secret name to reference. |
 
@@ -127,8 +127,8 @@ A scope's `authorization`.
 | `connections` | array of string | yes |  | Connection IDs this scope (and its bindings) may use. |
 | `file_scopes` | array of string |  |  | Other scopes whose trackers this scope's agents may file issues in and comment on. |
 | `isolation` | one of `required` |  |  | `required`: every binding in the scope must run in a sandbox or a container, unless its executor declares that it runs no process the agent controls (no_process). Config check refuses one that doesn't, and a launch or recovery that would run unconfined fails closed. Descendant scopes inherit it and can't drop it, even when they write their own authorization. Omitted, nothing is required. |
-| `operations` | array of string | yes |  | Toolbelt operations executions in this scope may call (see the operations reference): an operation, a toolset an extension publishes as `@<name>` (every operation it has in the running release), or either denied with a leading `!`. A binding's operations narrow it. |
-| `read_scopes` | array of string | yes |  | Other scopes whose Events this scope's executions may wait on. |
+| `operations` | array of string | yes |  | Toolbelt operations executions in this scope may call (see the operations reference): an operation, a toolset an extension publishes as `@<name>` (every operation it has in the running release), or either denied with a leading `!`. A binding may call only what its own operations list too. |
+| `read_scopes` | array of string |  |  | Other scopes whose Events this scope's executions may wait on. |
 | `work_kinds` | array of string |  |  | Kinds of child Work this scope's bindings may be granted to ask for with create_work (a binding's work_kinds). Empty grants none. |
 
 ## bindings
@@ -146,7 +146,7 @@ Each entry of a scope's `bindings`.
 | `executor` | string | yes |  | The registered executor that runs attempts. |
 | `grants` | array of object |  |  | Named sets of extra operations, secrets and config a Work can opt into. |
 | `name` | string | yes |  | Name routes and Work refer to. |
-| `operations` | array of string |  |  | Narrows the scope's authorization.operations for this binding: operations, toolsets as `@<name>` and denials with a leading `!`, as there. A toolset is narrowed to what the scope grants. |
+| `operations` | array of string |  |  | What the binding's runs may call, out of the scope's authorization.operations. Left out, they may call none. It lists operations, toolsets as `@<name>` and denials with a leading `!`, as there. A toolset is narrowed to what the scope grants. |
 | `pass_env` | array of string |  |  | Variables of the daemon's environment this binding's runs see (a proxy, CLAUDE_CONFIG_DIR). Never OS_* or OPEN_CONDUIT_*, nor one an env: secret reference names. |
 | `requires` | [requires](#requires) |  |  | Capabilities the executor must declare; binding fails closed otherwise. |
 | `resource` | object |  |  | Resource provider and its config (such as a git workspace). |
@@ -232,14 +232,14 @@ Binding `config`:
 | `args` | `{number}` | the playbook's argument template |
 | `structured` | `true` | ask for the turn status with --json-schema |
 | `asks` |  | which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing |
-| `branch` |  |  |
-| `workspace_mode` |  |  |
+| `branch` |  | the workspace branch template, of {key}, {number} and {work} |
+| `workspace_mode` | `work` | the mode asked of the binding's resource; git has work, fresh, shared and clone |
 | `dir` |  | an absolute folder a workspace-free binding runs in |
 | `env` |  |  |
 | `pass_env` |  |  |
 | `secret_env` |  |  |
 | `extra_args` |  | added to every launch of the CLI; may not set the prompt, conversation, output, permissions, settings or model |
-| `timeout_seconds` |  |  |
+| `timeout_seconds` |  | ends a turn sooner than the binding's own timeout_seconds, which is the setting for how long one may run |
 | `handoff_minutes` | `55` |  |
 | `cold_turns` | `handoff` | what a turn does once the conversation is handoff_minutes old One of handoff, resume. |
 | `handoff_tokens` | `200000` | a turn after one that ended with more context starts afresh from the handoff note; 0 turns it off |
@@ -298,7 +298,7 @@ Extension entry `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `namespace` |  | Required. stable source identity and correlation-key source |
-| `scope` |  | Required. the containing scope's id |
+| `scope` |  | the containing scope's id, which it is when left out |
 | `repo` |  | Required. workspace/slug |
 | `tracker` |  | {namespace, keys}: the tracker entry and its key prefixes |
 | `admit` | `member` | {"authors": ["member", …], "forks": true}: whose comments an issue's agent hears and whose pull requests join the issue, of member (anyone in the repository's workspace), external, app, or "*" for anyone; member is required. forks also lets their pull requests from a fork join (default false) |
@@ -329,7 +329,7 @@ Binding `config`:
 | `plugin_dir` |  | holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default |
 | `args` | `{number}` | the playbook's argument template |
 | `asks` |  | which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing |
-| `operations` |  | narrows which granted operations become tools: names, or name.* for a namespace |
+| `operations` |  | narrows which granted operations become tools: names, name.* for a namespace, or either with ! before it to leave it out |
 | `max_rounds` | `30` | the most requests one attempt makes |
 | `timeout_seconds` | `300` | one request's time limit |
 | `handoff_tokens` | `100000` | a turn after one whose last request carried more prompt tokens starts afresh from the note; 0 turns it off |
@@ -345,18 +345,19 @@ Binding `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `binary` | `claude` |  |
-| `model` |  |  |
+| `model` | `opus` |  |
 | `permission_mode` | `bypassPermissions` |  |
 | `playbook` |  | the playbook skill turns start on, as the extension's setup writes it; none (or -) starts them on the rendered Work alone |
 | `plugin_dir` |  |  |
 | `args` | `{number}` | a template of {key}, {number} and {work} |
+| `structured` | `true` | end each turn with a status, which the outcome comes from; without one, a turn that ends completes the Work |
 | `status_schema` | `core.turn.v1` |  |
 | `asks` |  | which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing |
 | `reply` |  | text: a turn's final text is its reply, and a turn that ends without one is asked for it once One of text. |
 | `branch` |  | the workspace branch template, of {key}, {number} and {work} |
-| `workspace_mode` |  |  |
+| `workspace_mode` | `work` | the mode asked of the binding's resource; git has work, fresh, shared and clone |
 | `dir` |  | a folder a workspace-free binding runs in, as-is |
-| `handoff_minutes` |  |  |
+| `handoff_minutes` | `55` | how long after a turn the session counts as cold |
 | `cold_turns` | `handoff` | what a turn does once the session is handoff_minutes old One of handoff, resume. |
 | `handoff_tokens` | `400000` | a turn after one that ended with more context starts afresh from the handoff note; 0 turns it off |
 | `auto_compact_tokens` | `600000` | where Claude Code compacts mid-turn (CLAUDE_CODE_AUTO_COMPACT_WINDOW); 0 leaves its own |
@@ -365,9 +366,11 @@ Binding `config`:
 | `secret_env` |  |  |
 | `extra_args` |  |  |
 | `builtin_tools` |  | the only built-in tools offered; [] turns them all off |
+| `strict_mcp` | `false` | the toolbelt is the only MCP server: none of the operator's, a project's or claude.ai's load |
 | `models` |  | models a Work may pick with model in its context |
 | `provider` |  | an Anthropic-compatible endpoint other than Anthropic's: base_url, and auth_token_secret, a selected secret sent as the bearer token |
-| `usage` |  | doctor reads the subscription usage windows of this binding's Claude login; not with a provider |
+| `usage` | `false` | doctor reads the subscription usage windows of this binding's Claude login; not with a provider |
+| `home_seed` |  | a folder copied into a container binding's home for a Work on its first use, without its .credentials.json |
 
 ### Cloudflare tunnel (`cloudflared`)
 
@@ -398,15 +401,15 @@ Binding `config`:
 | `args` | `{number}` | the playbook's argument template |
 | `structured` | `true` | end each turn with a status, which the outcome comes from; without one, a turn that ends completes the Work |
 | `asks` |  | which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing |
-| `branch` |  |  |
-| `workspace_mode` |  |  |
+| `branch` |  | the workspace branch template, of {key}, {number} and {work} |
+| `workspace_mode` | `work` | the mode asked of the binding's resource; git has work, fresh, shared and clone |
 | `dir` |  | an absolute folder a workspace-free binding runs in |
 | `env` |  |  |
 | `pass_env` |  |  |
 | `secret_env` |  |  |
 | `extra_args` |  | added to every codex exec; may not set the session, output files, sandbox, approvals, model or toolbelt |
 | `provider` |  | a model provider other than Codex's default, speaking the Responses API: id, base_url, and api_key_secret, a selected secret sent as its key |
-| `timeout_seconds` |  |  |
+| `timeout_seconds` |  | ends a turn sooner than the binding's own timeout_seconds, which is the setting for how long one may run |
 | `handoff_minutes` | `55` |  |
 | `cold_turns` | `handoff` | what a turn does once the thread is handoff_minutes old One of handoff, resume. |
 | `handoff_tokens` | `200000` | a turn after one that ended with more context starts afresh from the handoff note; 0 turns it off |
@@ -438,7 +441,7 @@ Extension entry `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `namespace` |  | Required. stable source identity and correlation-key source |
-| `scope` |  | Required. the containing scope's id |
+| `scope` |  | the containing scope's id, which it is when left out |
 | `addresses` |  | Required. every address the entry answers for: the mailbox's own first, then its aliases and any address forwarded to it. Mail to any other address in the mailbox is ignored |
 | `admit` |  | Required. {"authors": ["ana@example.com", "example.com"]}: whose messages start conversations and are heard in them, by address or by domain ("*" is anyone), once DKIM or SPF ties the message to the From address's domain. "lists": true also hears mail through a mailing list or group; "automatic": true, mail a system sent (an invoice, an alert), which is never answered |
 | `authentication_results` |  | the mail server whose SPF and DKIM verdicts to trust: the first word of the Authentication-Results header it adds, such as mx.google.com. Without it, only a DKIM signature the daemon checks itself counts |
@@ -447,9 +450,16 @@ Extension entry `config`:
 | `reply_all` | `true` | whether an answer is copied to everyone on the message it answers; false answers its sender alone |
 | `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one answer, to its sender alone, for a message whose run failed and isn't retried within a minute, by the failure's reason, else text; or that waits, by usage_limit, secret_unavailable, provider_unavailable (an outage), person_budget (told even without this) or a runner's refusal code. {resets_at} is when that ends, in UTC |
 | `send` |  | [{"binding": "agent", "to": ["ana@example.com"]}]: the bindings whose agent may write a new email (email.send), and the addresses each may write to; without it, only answers are sent |
+| `read` |  | [{"binding": "sales", "addresses": ["sales@example.com"]}]: the only bindings whose agent may read mail outside its own thread (email.list, email.read, email.file), and to which of the entry's addresses (all of them without addresses). Without it, every binding granted those may read all the entry's mail; [] lets none |
 | `history_hours` | `336` | how long the log of mail is kept, and how far back email.list reads, up to 2160 |
 | `reconcile_seconds` | `60, or 600 while the server says so (IDLE)` | how often the mailbox is read besides when its server says there is new mail |
 | `projection` |  | {"dry_run": true}: send nothing |
+
+Route `config`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `addresses` |  | the addresses whose conversations the route takes, each one of an entry of the scope (every address of theirs without it); a conversation stays on the route it began on |
 
 ### Git workspaces (`git`)
 
@@ -472,7 +482,7 @@ Resource `config`:
 | `setup_when` |  |  |
 | `setup_timeout_seconds` | `1800` |  |
 | `dotenv` |  | the checkout's .env as the provider environment layer |
-| `retain_failed_seconds` | `86400` | how long a failed run's workspace is kept for inspection |
+| `retain_failed_seconds` | `86400` | how long a failed run's workspace is kept for inspection; 0 removes it once the run is over |
 | `disk_full_percent` | `90` | a new workspace may not leave the disk fuller; 100 turns the check off |
 | `disk_reserve_bytes` |  | the most kept free, default 10 GiB |
 
@@ -508,29 +518,41 @@ Extension entry `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `namespace` |  | Required. stable source identity and correlation-key source |
-| `scope` |  | Required. the containing scope's id |
+| `scope` |  | the containing scope's id, which it is when left out |
 | `repo` |  | Required. owner/name |
 | `tracker` |  | shared tracker {repo, namespace} |
-| `track_issues` | `true` |  |
-| `labels` |  | claimed, help, review, done, skip[], require[] (defaults agent-in-progress, agent-needs-help, ready-for-review, might-be-done; skip backlog, human, milestone) |
+| `track_issues` | `true` | false reads only pull requests, for a repository whose issues are elsewhere |
+| `track_pull_requests` | `false` | also read each pull request for an agent of its own, which a route with claim pull_requests gives it |
+| `acknowledge_issues` | `false` | also read new issues from people admit.authors doesn't admit, for a route with claim acknowledgements to answer |
+| `admit` |  | who may start work and whose comments are heard: authors[], GitHub author associations or "*" (default OWNER, MEMBER, COLLABORATOR); forks, whether a pull request from a fork may; commenters[], logins heard besides |
+| `labels` |  | claimed, help, review, done, scheduled, skip[], require[] (defaults agent-in-progress, agent-needs-help, ready-for-review, might-be-done, scheduled; skip backlog, human, milestone) |
 | `closed_horizon_hours` | `1` | how long after closing an issue or PR stays observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, 1-31536000 (default settings.reconcile_seconds, or 60 when that is unset too and there is no webhook listener); longer means a lost webhook delivery stays lost longer |
-| `branch_pattern` | `^agent/issue-(\d+)$` |  |
-| `preview_pattern` | `deploy-preview` |  |
+| `branch_pattern` | `^agent/issue-(\d+)$` | a pattern whose first group is the issue number, by which a branch is an issue's |
+| `preview_pattern` | `deploy-preview` | a pattern of check names: the link of one that passed is given to the agent as the preview |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
-| `failure_comment` |  | the comment left on an issue or pull request when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the ones that say it waits for a secret that isn't stored yet, or that whoever asked has reached their own limit |
+| `failure_comment` |  | the comment left when an agent failed and won't try again: {"text": "…"} for your own words, {"reasons": {"auth": "…"}} for others by the failure's reason, {"disabled": true} for none. reasons' secret_unavailable and person_budget, and disabled, also cover the comments that say it waits for a missing secret or its person's budget |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the repository webhook at the listener's public URL (needs admin) |
-| `base_branch` |  |  |
+| `base_branch` |  | the branch pull requests are opened into (default the repository's); the git resource's own base_branch is where work starts |
 | `no_checks_minutes` | `10` | -1 disables |
 | `workflows` |  | workflow files github.workflow.run may start, such as release.yml (none by default) |
 | `read_repos` |  | other repositories, as owner/name, that this repository's runs may read and never write, with their git (git bot) and with the operations that read files, commits and branches; the connection's App must be installed on each (none by default) |
+
+Route `config`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `claim` | `issues` | what it gives an agent: issues, pull_requests (needs track_pull_requests on the entry) or acknowledgements (needs acknowledge_issues) One of issues, pull_requests, acknowledgements. |
+| `match` |  | {"labels": ["docs"]} claims only issues or pull requests with one of these labels; the rest go to the next route |
+| `authors` |  | logins, such as dependabot[bot]: claims only what they opened, and admits them by name |
+| `drafts` | `false` | with claim pull_requests, claim drafts too |
 
 Binding `access`:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `repos` |  | Required. the repositories this binding's runs may use, and no others, each as {"repo": "owner/name", "operations": [...]} with the GitHub operations allowed there, which the binding must be granted too; github.git.read lets git fetch from it and github.git.credential lets it push as well |
+| `repos` |  | Required. the repositories this binding's runs may use, and no others, each {"repo": "owner/name", "operations": [...]} with the GitHub operations (or @toolsets) allowed there, which the binding must have too; github.git.read lets git fetch and github.git.credential push; "workflows": [...] are what github.workflow.run may start there, in place of the entry's |
 
 ### Human (`human`)
 
@@ -541,8 +563,8 @@ Extension entry `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `responders` | `["operator:local"]` | who may answer, each kind:id or a bare kind |
-| `surfaces` | `["tui"]` | where the question is shown |
-| `gates` |  | [{"operations": ["github.pr.create"], "for_bindings": ["newbie"], "input": {"role": "write"}, "valid_for": "15m", "label": "Open a PR titled {title}", "confirm": "approve"}]: operations that need approval to run; for_bindings, input and valid_for narrow or lengthen it; label, fields and confirm say how the request reads |
+| `surfaces` |  | does nothing, and can be removed: its only value is ["tui"], and a question is shown wherever it can be answered |
+| `gates` |  | [{"operations": ["github.pr.create"]}]: what needs approval. operations to run, which for_bindings and input narrow and valid_for approves for a while; or Work to start, by kinds or bindings. Who answers, and by when: responders, timeout (default 24h), escalate {responders, timeout}. How the request reads: label, fields, confirm |
 
 ### Introspection (`introspection`)
 
@@ -589,14 +611,14 @@ Extension entry `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `namespace` |  | Required. stable source identity and correlation-key source |
-| `scope` |  | Required. the containing scope's id |
+| `scope` |  | the containing scope's id, which it is when left out |
 | `labels` |  | claimed, help, review, done, skip[], require[] (defaults agent-in-progress, agent-needs-help, ready-for-review, might-be-done; skip backlog, human, milestone) |
 | `admit` | `atlassian` | {"authors": ["atlassian", …]}: whose issues start Work and whose comments its agent hears, of atlassian, customer, app, or "*" for anyone; atlassian is required |
 | `transitions` |  | workflow status per state: claimed, building, review, help, done, finished (missing leaves it alone) |
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
-| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the ones that say it waits for a secret that isn't stored yet, or that whoever asked has reached their own limit |
+| `failure_comment` |  | the comment left when an agent failed and won't try again: {"text": "…"} for your own words, {"reasons": {"auth": "…"}} for others by the failure's reason, {"disabled": true} for none. reasons' secret_unavailable and person_budget, and disabled, also cover the comments that say it waits for a missing secret or its person's budget |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the service webhook at the listener's public URL (needs admin) |
 | `projects` |  | Required. project keys (PROJ) |
@@ -607,7 +629,7 @@ Route `config`:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `match` |  | attribute -> values the route claims (labels, status, title, team, project, priority, assignee, components, custom fields); one entry per scope for multi-scope routing |
+| `match` |  | attribute -> values the route claims (labels, status, title, project, issuetype, priority, assignee, parent, components, fixversions and what the entry's fields lists); one entry per scope for multi-scope routing |
 
 ### Linear (`linear`)
 
@@ -632,14 +654,14 @@ Extension entry `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `namespace` |  | Required. stable source identity and correlation-key source |
-| `scope` |  | Required. the containing scope's id |
+| `scope` |  | the containing scope's id, which it is when left out |
 | `labels` |  | claimed, help, review, done, skip[], require[] (defaults agent-in-progress, agent-needs-help, ready-for-review, might-be-done; skip backlog, human, milestone) |
 | `admit` | `member` | {"authors": ["member", …]}: whose issues start Work and whose comments its agent hears, of member, guest, external, app, or "*" for anyone; member is required |
 | `transitions` |  | workflow status per state: claimed, building, review, help, done, finished (missing leaves it alone) |
 | `closed_horizon_hours` | `168` | how long closed issues stay observed |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to closed_horizon_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
 | `projection` |  | disabled, verify_seconds (default 900), dry_run |
-| `failure_comment` |  | the comment left on an issue when its agent failed and won't try again: {"text": "…"} for words of your own in place of the whole comment, {"disabled": true} for none, nor the ones that say it waits for a secret that isn't stored yet, or that whoever asked has reached their own limit |
+| `failure_comment` |  | the comment left when an agent failed and won't try again: {"text": "…"} for your own words, {"reasons": {"auth": "…"}} for others by the failure's reason, {"disabled": true} for none. reasons' secret_unavailable and person_budget, and disabled, also cover the comments that say it waits for a missing secret or its person's budget |
 | `webhook_secret` |  | names a selected scope secret that verifies deliveries |
 | `manage_webhook` |  | create or re-point the service webhook at the listener's public URL (needs admin) |
 | `teams` |  | Required. team keys (ENG) |
@@ -649,7 +671,7 @@ Route `config`:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `match` |  | attribute -> values the route claims (labels, status, title, team, project, priority, assignee, components, custom fields); one entry per scope for multi-scope routing |
+| `match` |  | attribute -> values the route claims (labels, status, title, creator, team, project, statetype, priority, estimate, cycle, assignee, parent); one entry per scope for multi-scope routing |
 
 ### MCP bridge (`mcp`)
 
@@ -779,9 +801,9 @@ Extension entry `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `namespace` |  | Required. stable source identity and correlation-key source |
-| `scope` |  | Required. the containing scope's id |
+| `scope` |  | the containing scope's id, which it is when left out |
 | `webhook_secret` |  | names a selected scope secret that verifies webhook triggers |
-| `jobs` |  | Required. name, every_minutes \| at \| cron, time_zone, on {events, branches, paths, webhook} |
+| `jobs` |  | Required. name, prompt (what an agent is told to do), every_minutes \| at \| cron, time_zone (of at and cron, UTC by default), on {events, branches, paths, conclusions, webhook} |
 
 Route `config`:
 
@@ -834,24 +856,24 @@ Extension entry `config`:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `namespace` |  | Required. stable source identity and correlation-key source |
-| `scope` |  | Required. the containing scope's id |
-| `team` |  | Required. |
+| `scope` |  | the containing scope's id, which it is when left out |
+| `team` |  | Required. the ID of the workspace the app is installed in (T…) |
 | `channels` |  | 1-100 channel IDs to observe; none needs direct_messages |
 | `admit` | `member` | {"authors": ["member", "external"]}: whose messages start conversations and are heard in them. member is anyone of the workspace the entry is installed in, and is required; external is someone of another workspace, in a shared channel or a direct message; "*" is everyone |
 | `direct_messages` |  | {"users": ["U…"]} or {"anyone": true}: a direct message with the app starts Work, from those people only; anyone is anyone of the workspace the entry is installed in |
-| `start` |  |  |
-| `bot_user_id` |  |  |
-| `start_window_hours` |  |  |
+| `start` | `all` | what starts a conversation in a channel: all is any person's top-level message, mention only a message that mentions the app, which needs bot_user_id. A route can set its own for its channels; neither applies to direct messages One of all, mention. |
+| `bot_user_id` |  | the app's bot user (U…), which a mention is of; needed for start mention, and to open a thread again once its conversation has ended |
+| `start_window_hours` | `24` | how old a message may be when it is first received and still start a conversation, up to history_hours |
 | `claim_from` | `registration` | registration (threads begun since this daemon first registered the channel), all, or an RFC 3339 time |
 | `earlier_daemon_stopped_at` |  | when an earlier daemon that ran the app stopped for good with its state lost, as an RFC 3339 time: a message written after it may claim a thread that daemon replied in, as claim_from allows. Never set it while that daemon may still run, or both answer |
-| `history_hours` |  |  |
-| `refresh_minutes` |  |  |
+| `history_hours` | `336` | how far back a reconcile reads, up to 2160 |
+| `refresh_minutes` | `60` | how long an unchanged thread isn't read again, and so how late a reconcile may see an edited reply, 1-1440 |
 | `reconcile_seconds` |  | this entry's reconcile interval, up to history_hours (default settings.reconcile_seconds); longer means a lost delivery stays lost longer |
 | `history_page_size` | `200` | messages per history or replies call, 1-200; 15 for a commercially distributed non-Marketplace app |
 | `receiver` | `socket` | how messages and button presses arrive: Socket Mode, the HTTP Request URLs, or neither (reconcile only, and no buttons: a prompt is answered by a reply in its thread) One of socket, http, none. |
 | `signing_secret` |  | names a selected scope secret that verifies the entry's own routes (POST /slack/<scope>/<entry> and its /interactivity); without it, receiver http takes the connection's |
 | `projection` |  | {"disabled", "dry_run", "format": "markdown" (default, text read as standard markdown) or "mrkdwn" (Slack's own syntax)} |
-| `post` |  |  |
+| `post` |  | [{"binding": "nightly", "channels": ["C…"], "follow_up": {"grants": ["…"]}}]: the bindings whose agent may post a new message (slack.post), and the entry's channels each may post in; with follow_up, a reply to the post once its Work has finished starts new Work on that binding, with only the grants named |
 | `progress` |  | {"enabled": true, "after_seconds": 60, "stop": ["slack:U…"], "titles": {"done": "…"}}: a reaction on each person's message that follows its run, and one live progress message in the thread for a run that hands off work, waits on something or goes on for after_seconds (default 60; 0 for every run at once), with a Stop button for those listed; titles sets your own words by state |
 | `identities` |  | a binding's own name and icon: [{binding, username, icon_emoji or icon_url}] |
 | `request_messages` |  | {"enabled": true}: a direct message to each Slack person a request names as a responder, with its buttons, changed to the result once it settles |
@@ -859,6 +881,15 @@ Extension entry `config`:
 | `feedback` |  | {"enabled": true, "bindings": ["…"]}: thumbs up and down below replies, of the bindings listed or of every binding |
 | `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"auth": "…"}}: one reply in the thread for a person's message whose run failed and isn't retried within a minute, by the failure's reason, else text; or waits, by usage_limit, secret_unavailable, provider_unavailable (an outage), person_budget (told even without this) or a runner's refusal code. {resets_at} is when that ends, in the reader's time zone |
 | `child_requests` | `false` | true shows the requests of a conversation's child Work (an approval, a question) in its thread, with buttons when a Slack person may answer |
+
+Route `config`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `channels` |  | the channel IDs the route takes, each one an entry of the scope watches; without channels or direct_messages it takes everything its entries do |
+| `direct_messages` | `false` | true takes direct messages with the app, besides any channels listed |
+| `start` |  | all or mention: what starts a conversation in the channels the route takes, in place of the entry's start. The first route that takes a channel decides, so a later one never starts what it refused One of all, mention. |
+| `users` |  | the only Slack user IDs (U… or W…) whose messages start a conversation on the route, where anyone the entry admits does without it; anyone else's goes on to the next route. It lets in nobody the entry doesn't, and anyone the entry admits is heard in a conversation that is open |
 
 ### Amazon SNS (`sns`)
 
@@ -869,7 +900,7 @@ Extension entry `config`:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `scope` |  | Required. the scope the entry is in |
+| `scope` |  | the containing scope's id, which it is when left out |
 | `webhook_secret` |  | Required. names a selected scope secret, any long random value, that the token in the entry's URL is derived from; rotating it revokes the URL |
 
 Route `config`:
@@ -902,9 +933,9 @@ Extension entry `config`:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `scope` |  | Required. the scope the entry is in |
+| `scope` |  | the containing scope's id, which it is when left out |
 | `webhook_secret` |  | Required. names a selected scope secret the hooks' URL tokens are derived from; rotating it revokes every hook's URL |
-| `hooks` |  | Required. [{"name": "tickets", "delivery_key": "header:Idempotency-Key", "correlation_key": "body:/ticket/id", "fan_out": ["triage"], "version": 0, "signature": {"secret": "gh", "header": "X-Hub-Signature-256", "prefix": "sha256="}}]: each hook, its delivery identity and thread, its targets, a version signed into its URL, and a sender signature to check as well |
+| `hooks` |  | Required. [{"name": "tickets", "correlation_key": "body:/ticket/id"}]: each hook. Optional: delivery_key and correlation_key (header:<name> or body:<JSON pointer>), fan_out (targets), version (signed into its URL) and the sender's signature {secret, header, prefix, algorithm (hmac-sha256, -sha1 or -sha512), encoding (hex or base64), signed (default {body}), timestamp, tolerance_seconds (default 300)} |
 
 Route `config`:
 

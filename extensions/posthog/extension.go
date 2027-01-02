@@ -67,7 +67,7 @@ func (*Extension) Name() string { return Type }
 func (*Extension) Types() []inproc.ConfigType {
 	return []inproc.ConfigType{
 		{Kind: protocol.ValidateConnection, Type: Type, Validate: func(raw json.RawMessage, _ []string) error { return ValidateConnection(raw) }, Fields: connectionFields()},
-		{Kind: protocol.ValidateExtension, Type: Type, Validate: ValidateExtension, Fields: entryFields()},
+		{Kind: protocol.ValidateExtension, Type: Type, Connection: Type, Validate: ValidateExtension, Fields: entryFields()},
 	}
 }
 

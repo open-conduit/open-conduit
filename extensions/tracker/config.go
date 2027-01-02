@@ -135,7 +135,7 @@ type Common struct {
 	ReconcileSeconds int        `json:"reconcile_seconds,omitempty"`
 	Projection       Projection `json:"projection,omitempty"`
 	// FailureComment is what the entry says on an issue whose agent failed
-	// and won't try again.
+	// and won't try again, or waits for what someone can give it.
 	FailureComment FailureComment `json:"failure_comment,omitempty"`
 	// WebhookSecret names a selected scope secret used to verify deliveries.
 	WebhookSecret string `json:"webhook_secret,omitempty"`
@@ -249,13 +249,14 @@ func ParseLenient(typ string, data []byte) (Settings, error) {
 // issues the route claims by their attributes (multi-scope routing: one
 // entry per scope, each claiming the issues its match selects); every listed
 // attribute must have one of its values. "labels", "status", "title" and the
-// tracker's own attributes (team, project, priority, assignee, components,
-// custom fields) are available. Values compare case-insensitively.
+// tracker's own (Kind.Attributes) are available. Values compare
+// case-insensitively.
 type RouteConfig struct {
 	Match map[string][]string `json:"match,omitempty"`
 }
 
-// ParseRoute decodes and validates a route config. Its refusal is an
+// ParseRoute decodes and validates a route config, all but whether the
+// tracker has the attributes it names (Kind.ValidateRoute). Its refusal is an
 // *extension.ConfigError naming every field that is wrong.
 func ParseRoute(data []byte) (RouteConfig, error) {
 	var r RouteConfig
@@ -278,12 +279,6 @@ func ParseRoute(data []byte) (RouteConfig, error) {
 		}
 	}
 	return r, ce.Err()
-}
-
-// ValidateRoute is the config.Registry route-config validator.
-func ValidateRoute(data json.RawMessage) error {
-	_, err := ParseRoute(data)
-	return err
 }
 
 // Matches reports whether an issue payload satisfies the match.

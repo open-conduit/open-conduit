@@ -182,8 +182,11 @@ export interface TestExecutor {
   versionProbe(
     config: unknown,
   ): Promise<{ argv: string[]; env: string[] } | undefined>;
-  /** What every confined launch of a binding config needs (validate executor_needs), undefined when undeclared, none or the call fails. */
-  launchNeeds(config: unknown): Promise<SandboxNeeds | undefined>;
+  /** What every confined launch of a binding config needs, given the names in the binding's pass_env (validate executor_needs), undefined when undeclared, none or the call fails. */
+  launchNeeds(
+    config: unknown,
+    passEnv?: string[],
+  ): Promise<SandboxNeeds | undefined>;
   /** A binding config adapted to its included folder (validate executor_folder), unchanged when undeclared; a refusal throws, as the host refuses the binding. */
   folderConfig(
     config: unknown,
@@ -467,11 +470,16 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
       if (!probe?.argv?.length) return undefined;
       return { argv: probe.argv, env: probe.env ?? [] };
     },
-    launchNeeds: async (config) => {
+    launchNeeds: async (config, passEnv) => {
       if (!decl.launch_needs) return undefined;
       return quietly(
         async () =>
-          (await validate("executor_needs", { config: config ?? {} })).needs,
+          (
+            await validate("executor_needs", {
+              config: config ?? {},
+              ...(passEnv?.length ? { pass_env: passEnv } : {}),
+            })
+          ).needs,
         undefined,
       );
     },

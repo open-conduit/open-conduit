@@ -51,6 +51,12 @@ type ConfigDiagnostic struct {
 	// text that never quotes a configured value: a value could be a
 	// secret, or a reference to one.
 	Message string `json:"message"`
+	// Later marks a rule the owner added after it had accepted configs that
+	// break it. It refuses a config someone is applying, as any other. One
+	// that was applied before still loads, so an upgrade doesn't stop a daemon
+	// over an object that did nothing, or failed only its own runs: the owner
+	// must keep treating it as it did.
+	Later bool `json:"-"`
 }
 
 // ConfigError is an owner's refusal of a config object with the
@@ -65,6 +71,28 @@ func Invalid(path, code, message string) *ConfigError {
 // Add appends a diagnostic.
 func (e *ConfigError) Add(path, code, message string) {
 	e.Diagnostics = append(e.Diagnostics, ConfigDiagnostic{Path: path, Code: code, Message: message})
+}
+
+// AddLater appends a diagnostic of a rule added later (ConfigDiagnostic.Later).
+func (e *ConfigError) AddLater(path, code, message string) {
+	e.Diagnostics = append(e.Diagnostics, ConfigDiagnostic{Path: path, Code: code, Message: message, Later: true})
+}
+
+// WithoutLater is err, an owner's refusal, as it holds for a config that was
+// applied before: without the rules added later, and nil when it breaks no
+// other. An error that authored no diagnostics is returned as it is.
+func WithoutLater(err error) error {
+	var ce *ConfigError
+	if !errors.As(err, &ce) || !slices.ContainsFunc(ce.Diagnostics, func(d ConfigDiagnostic) bool { return d.Later }) {
+		return err
+	}
+	kept := &ConfigError{}
+	for _, d := range ce.Diagnostics {
+		if !d.Later {
+			kept.Diagnostics = append(kept.Diagnostics, d)
+		}
+	}
+	return kept.Err()
 }
 
 // Merge appends other's diagnostics, each under prefix (a JSON pointer).

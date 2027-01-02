@@ -20,7 +20,7 @@ func ResourceFields() []protocol.FieldDecl {
 		{Name: "setup_when"},
 		{Name: "setup_timeout_seconds", Default: "1800"},
 		{Name: "dotenv", Help: "the checkout's .env as the provider environment layer"},
-		{Name: "retain_failed_seconds", Help: "how long a failed run's workspace is kept for inspection", Default: "86400"},
+		{Name: "retain_failed_seconds", Help: "how long a failed run's workspace is kept for inspection; 0 removes it once the run is over", Default: "86400"},
 		{Name: "disk_full_percent", Help: "a new workspace may not leave the disk fuller; 100 turns the check off", Default: "90"},
 		{Name: "disk_reserve_bytes", Help: "the most kept free, default 10 GiB"},
 	}

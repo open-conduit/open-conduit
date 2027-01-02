@@ -27,7 +27,7 @@ import (
 // configuration and the machine, so doctor runs it without a daemon too.
 // claude-code-auth (authCheck) runs only when doctor resolves secrets.
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Offline: true, Run: x.diagnose}, {Deep: true, Run: x.authCheck}}
+	return []inproc.Check{{Offline: true, Run: x.diagnose}, {Deep: true, Run: x.authCheck}, configCheck(), playbookCheck()}
 }
 
 // usageRead reads the subscription usage windows of the login in a Claude

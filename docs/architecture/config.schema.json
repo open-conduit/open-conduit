@@ -255,6 +255,23 @@
               {
                 "if": {
                   "required": [
+                    "include_children"
+                  ],
+                  "properties": {
+                    "include_children": {
+                      "const": true
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "scope"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "required": [
                     "person"
                   ]
                 },
@@ -299,6 +316,17 @@
                 "default": 0.8
               },
               "scope": {
+                "description": "Only Work in this scope counts towards the budget and is held by it, not Work in the scopes below it (include_children).",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+              },
+              "include_children": {
+                "description": "With scope: count Work in every scope below it too. With per: scope that is one count for all of them together.",
+                "type": "boolean",
+                "default": false
+              },
+              "binding": {
+                "description": "Only the turns a binding of this name runs count towards the budget and are held by it, such as reviewer.",
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9_-]{0,62}$"
               },
@@ -534,7 +562,7 @@
             "pattern": "^!?@?[a-z][a-z0-9_.-]*$"
           },
           "uniqueItems": true,
-          "description": "Toolbelt operations executions in this scope may call (see the operations reference): an operation, a toolset an extension publishes as `@<name>` (every operation it has in the running release), or either denied with a leading `!`. A binding's operations narrow it."
+          "description": "Toolbelt operations executions in this scope may call (see the operations reference): an operation, a toolset an extension publishes as `@<name>` (every operation it has in the running release), or either denied with a leading `!`. A binding may call only what its own operations list too."
         },
         "read_scopes": {
           "type": "array",
@@ -573,8 +601,7 @@
       },
       "required": [
         "connections",
-        "operations",
-        "read_scopes"
+        "operations"
       ],
       "additionalProperties": false
     },
@@ -709,7 +736,7 @@
                 "pattern": "^!?@?[a-z][a-z0-9_.-]*$"
               },
               "uniqueItems": true,
-              "description": "Narrows the scope's authorization.operations for this binding: operations, toolsets as `@<name>` and denials with a leading `!`, as there. A toolset is narrowed to what the scope grants."
+              "description": "What the binding's runs may call, out of the scope's authorization.operations. Left out, they may call none. It lists operations, toolsets as `@<name>` and denials with a leading `!`, as there. A toolset is narrowed to what the scope grants."
             },
             "work_kinds": {
               "type": "array",
@@ -1112,7 +1139,7 @@
         "parent": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_-]{0,62}$",
-          "description": "Parent scope; a child inherits its bindings, routes, extensions and authorization, and can only narrow them."
+          "description": "Parent scope; a child inherits its bindings, routes, extensions and authorization, and can only narrow them. An entry that brings a source's events in (a GitHub repository, a Slack workspace, a schedule) stays with the parent."
         },
         "enabled": {
           "type": "boolean",

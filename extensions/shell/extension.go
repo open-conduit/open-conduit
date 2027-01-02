@@ -30,9 +30,27 @@ func NewExtension() *Extension { return &Extension{exec: &Executor{}} }
 var (
 	_ inproc.Executing = (*Extension)(nil)
 	_ inproc.Starter   = (*Extension)(nil)
+	_ inproc.Checker   = (*Extension)(nil)
 )
 
 func (*Extension) Name() string { return Name }
+
+// ConfigCheckName is what in a binding's config does nothing.
+const ConfigCheckName = Name + "-config"
+
+// Checks are shell-config (inproc.Checker), which config check runs too.
+func (*Extension) Checks() []inproc.Check {
+	return []inproc.Check{inproc.ConfigCheck(func(_ protocol.CheckConfig, scope protocol.CheckScope, n *inproc.ConfigNotes) {
+		for _, b := range scope.Bindings {
+			if b.Executor != Name || b.Inherited || b.TimeoutSeconds == 0 {
+				continue
+			}
+			if c, err := ParseConfig(b.Config); err == nil && c.TimeoutSeconds > int64(b.TimeoutSeconds) {
+				n.Add(scope.ID, "binding %s: config.timeout_seconds (%d) is never reached: a run of this binding is stopped after %d seconds; to let runs last longer, set timeout_seconds on the binding itself, beside config", b.Name, c.TimeoutSeconds, b.TimeoutSeconds)
+			}
+		}
+	})}
+}
 
 func (x *Extension) Executors() map[string]inproc.Executor {
 	return map[string]inproc.Executor{Name: {Executor: x.exec, Pool: inproc.PoolJobs, Fields: []protocol.FieldDecl{

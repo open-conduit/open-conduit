@@ -304,7 +304,8 @@ func TestProductionToolbeltAuthorityCarriesConnection(t *testing.T) {
 }
 
 // TestProductionToolbeltAuthorityCarriesSnapshot: an operation handler's
-// authority says which version of the binding's resource the Work is at when
+// authority says which version of the binding's resource the Work is at, and
+// what line its changes go on, when
 // the call is made, though the token was issued before the run had a
 // workspace. A version of any other resource is never given as this one's.
 func TestProductionToolbeltAuthorityCarriesSnapshot(t *testing.T) {
@@ -332,7 +333,7 @@ func TestProductionToolbeltAuthorityCarriesSnapshot(t *testing.T) {
 	acquired := func(snapshot string) {
 		t.Helper()
 		if err := h.f.Store.Transact(ctx, storage.Guard{Now: h.f.Clock.Now()}, func(tx storage.Tx) error {
-			_, err := runtime.AcquiredResourceInTx(tx, "work/item", runtime.AcquiredResource{Of: repo, Ref: "clone-1", Snapshot: snapshot})
+			_, err := runtime.AcquiredResourceInTx(tx, "work/item", runtime.AcquiredResource{Of: repo, Ref: "clone-1", Snapshot: snapshot, Line: "bot/" + snapshot})
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -343,12 +344,12 @@ func TestProductionToolbeltAuthorityCarriesSnapshot(t *testing.T) {
 		if want != "" {
 			acquired(want)
 		}
-		if got := echo(token); got == nil || got.Provider != "git" || got.Snapshot != want {
+		if got := echo(token); got == nil || got.Provider != "git" || got.Snapshot != want || want != "" && got.Line != "bot/"+want || want == "" && got.Line != "" {
 			t.Fatalf("the authority's resource is %+v, want it at %q", got, want)
 		}
 	}
-	if got := echo(issue(&extension.BindingResource{Provider: "git", Config: json.RawMessage(`{"repository":"https://example.com/other"}`)})); got == nil || got.Snapshot != "" {
-		t.Fatalf("another repository's authority is %+v, want no version", got)
+	if got := echo(issue(&extension.BindingResource{Provider: "git", Config: json.RawMessage(`{"repository":"https://example.com/other"}`)})); got == nil || got.Snapshot != "" || got.Line != "" {
+		t.Fatalf("another repository's authority is %+v, want no version or line", got)
 	}
 	if got := echo(issue(nil)); got != nil {
 		t.Fatalf("a binding without a resource has %+v", got)

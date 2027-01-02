@@ -663,3 +663,19 @@ func TestPlanTerminalAndLoopback(t *testing.T) {
 		}
 	}
 }
+
+// A policy falls short of a need that no attempt's paths could make it satisfy.
+func TestSandboxShortfall(t *testing.T) {
+	needs := extension.SandboxNeeds{Write: []string{"{workspace}"}, Read: []string{"/etc/hosts"}, Hosts: []string{"api.example.com:443"}}
+	for policy, want := range map[string][]string{
+		`{}`: {"host api.example.com:443", "write {workspace}"},
+		`{"write":["{workspace}"],"network":{"allow":["*.example.com"]}}`:     nil,
+		`{"write":["/srv"],"network":{"allow":["api.example.com"]}}`:          nil, // it might hold the workspace
+		`{"write":["{workspace}"],"network":{"allow":["other.example.com"]}}`: {"host api.example.com:443"},
+		`{"unknown":1}`: nil,
+	} {
+		if got := srt.New(srt.Options{}).SandboxShortfall(json.RawMessage(policy), needs); !slices.Equal(got, want) {
+			t.Errorf("%s falls short of %q, want %q", policy, got, want)
+		}
+	}
+}

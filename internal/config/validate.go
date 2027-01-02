@@ -77,6 +77,10 @@ type Registry struct {
 	// with an optional strict check of a binding's sandbox config. Its
 	// error is a fixed, secret-free reason, shown in the diagnostic.
 	Sandboxes map[string]func(json.RawMessage) error
+	// SandboxShortfall optionally asks a provider which of the needs of a
+	// binding's executor a policy could never satisfy
+	// (extension.SandboxShortfaller).
+	SandboxShortfall map[string]func(json.RawMessage, extension.SandboxNeeds) []string
 	// SandboxWarnings optionally ask a provider what should change in a
 	// policy it accepts (SandboxWarnings). An error is a provider that gave
 	// no answer (UnaskedError) or failed.
@@ -104,6 +108,9 @@ type Registry struct {
 	// stores values (manifest secret_schemes[].writable), which
 	// settings.secret_store may name.
 	WritableSecretSchemes map[string]bool
+	// SecretStoreConfig optionally checks the config a writable scheme's store
+	// is given (settings.secret_store.config).
+	SecretStoreConfig map[string]func(json.RawMessage) error
 	// ConnectionOwners are the registration names of the packages that own
 	// connection types, by type, so validation can see which package
 	// resolves a connection's secrets (a provider's own credentials).
@@ -139,9 +146,9 @@ type Registry struct {
 	ResourceSettings map[string]func(json.RawMessage) []extension.Setting
 }
 
-// ExtensionType Ingress entries must target their containing scope (an
-// ingress type whose manifest declares ingress_scope in_effect isn't held
-// to it: it names no scope).
+// ExtensionType Ingress entries target their containing scope, and no
+// descendant inherits them (an ingress type whose manifest declares
+// ingress_scope in_effect isn't marked: its entries are each scope's own).
 type ExtensionType struct {
 	Ingress  bool
 	Validate func(config json.RawMessage, secretNames []string) error
@@ -176,6 +183,9 @@ type ExtensionType struct {
 	// declares before it is configured (protocol.ExtensionDecl.Sources),
 	// asks it for those of x in scope of s (Snapshot.EntrySources).
 	Sources func(s *Snapshot, scope domain.ID, x Extension) ([]extension.Source, error)
+	// Connection is the connection type an entry must name one of, or "" when
+	// it may go without (protocol.ExtensionDecl.Connection).
+	Connection string
 	// Owner is the registration name of the extension that owns the type,
 	// the root of its entry operations' names.
 	Owner string
@@ -217,6 +227,28 @@ type EffectiveScope struct {
 	// EntryOperations are the entry operations in effect in the scope:
 	// those its effective extension entries declare, by name.
 	EntryOperations []string
+	// inherited are the entries it takes from an ancestor as they are.
+	inherited map[scopeEntry]bool
+}
+
+// EntryKind is one of a scope's named lists.
+type EntryKind string
+
+const (
+	KindBinding   EntryKind = "bindings"
+	KindRoute     EntryKind = "routes"
+	KindExtension EntryKind = "extensions"
+)
+
+type scopeEntry struct {
+	kind EntryKind
+	name string
+}
+
+// Inherited reports whether the scope takes the entry of that kind and name
+// from an ancestor as it is, rather than declaring it.
+func (e *EffectiveScope) Inherited(kind EntryKind, name string) bool {
+	return e.inherited[scopeEntry{kind, name}]
 }
 
 // Snapshot is one immutable validated generation candidate. Normalized
@@ -372,10 +404,31 @@ func (v *validator) fail(path, code, msg string) {
 	v.diags = append(v.diags, Diagnostic{path, code, msg})
 }
 
+// spares reports whether a rule added later leaves alone what is at path,
+// because whoever is applying this config can't be asked to change it: a stored
+// generation, which worked before the rule, and in an apply the part that is
+// someone else's (policyMode.refusesScopeLimits).
+func (v *validator) spares(path string) bool {
+	var i int
+	if n, _ := fmt.Sscanf(path, "scopes/%d/", &i); n == 1 && i < len(v.doc.Scopes) {
+		return !v.mode.refusesScopeLimits(v.doc.Scopes[i].Source)
+	}
+	return !v.mode.refusesSettings()
+}
+
+// refusal is an owner's refusal of the config object at path as it holds for
+// this config: without the rules its owner added later where they are spared.
+func (v *validator) refusal(path string, err error) error {
+	if err == nil || !v.spares(path) {
+		return err
+	}
+	return extension.WithoutLater(err)
+}
+
 // owned records an owner's refusal (err, nil for none) of the config
 // object at path (Owned).
 func (v *validator) owned(path string, err error, fallback string) {
-	if err != nil {
+	if err = v.refusal(path, err); err != nil {
 		v.unasked.note(err)
 		v.diags = append(v.diags, Owned(path, err, fallback)...)
 	}
@@ -488,6 +541,7 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 			}
 		}
 	}
+	v.containEntries()
 	v.declareEntryOperations()
 	for _, s := range doc.Scopes {
 		v.resolve(s.ID)
@@ -496,11 +550,13 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 		if _, ok := v.index[b.Scope]; b.Scope != "" && !ok {
 			v.fail(ptr("settings/budgets", i)+"/scope", "unknown_scope", "budget names a scope that is not defined; use a scope id")
 		}
+		v.settingBinding(ptr("settings/budgets", i), b.Binding, b.Scope, b.Scope == "" || b.IncludeChildren)
 	}
 	for i, f := range doc.Settings.StartFirst {
 		if _, ok := v.index[f.Scope]; f.Scope != "" && !ok {
 			v.fail(ptr("settings/start_first", i)+"/scope", "unknown_scope", "start_first names a scope that is not defined; use a scope id")
 		}
+		v.settingBinding(ptr("settings/start_first", i), f.Binding, f.Scope, true)
 	}
 	v.submittedIncludes()
 	v.tunnel(doc.Settings.Webhooks.Tunnel)
@@ -517,6 +573,84 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 	s := v.snapshot()
 	reg.Policy.clamp(s)
 	return s, nil
+}
+
+// settingBinding refuses a setting at path that is for the turns of a binding
+// no scope it covers has: it would do nothing. It covers scope and, with below,
+// the scopes below it; every scope when that is "".
+func (v *validator) settingBinding(path, binding, scope string, below bool) {
+	if binding == "" || v.spares(path) {
+		return
+	}
+	if _, ok := v.index[scope]; scope != "" && !ok {
+		return // unknown_scope says what is wrong
+	}
+	for id, e := range v.state {
+		if _, ok := e.bindings.byName[binding]; ok && (scope == "" || id == scope || below && v.within(id, scope)) {
+			return
+		}
+	}
+	where := "no scope has"
+	if scope != "" {
+		where = "scope " + scope + " doesn't have"
+		if below {
+			where = "neither scope " + scope + " nor one below it has"
+		}
+	}
+	v.fail(path+"/binding", "unknown_binding", where+" a binding of this name; use a binding's name")
+}
+
+// within reports whether scope id is below scope above.
+func (v *validator) within(id, above string) bool {
+	for seen := 0; id != "" && seen <= len(v.doc.Scopes); seen++ {
+		i, ok := v.index[id]
+		if !ok {
+			return false
+		}
+		if id = v.doc.Scopes[i].Parent; id == above {
+			return true
+		}
+	}
+	return false
+}
+
+// containEntries gives each ingress entry that names no scope in its config the
+// one it is in, the only one it may name, so what its extension checks, and
+// what is stored, always has it.
+func (v *validator) containEntries() {
+	for i := range v.doc.Scopes {
+		sc := &v.doc.Scopes[i]
+		for j := range sc.Extensions {
+			x := &sc.Extensions[j]
+			if x.Disabled || !v.reg.Extensions[x.Type].Ingress {
+				continue
+			}
+			var c map[string]json.RawMessage
+			if json.Unmarshal(x.Config, &c) != nil || c == nil {
+				continue
+			}
+			if _, ok := c["scope"]; ok {
+				continue
+			}
+			c["scope"], _ = json.Marshal(sc.ID)
+			x.Config = canonical(c)
+		}
+	}
+}
+
+// inheritable are a parent's extension entries as its child takes them. An
+// ingress entry brings its source's events to the scope it is in, and would
+// bring them twice if a child had it too, so it stays with its scope. A child
+// can still name it, to disable it or to put its own in its place.
+func (v *validator) inheritable(entries slots[Extension]) slots[Extension] {
+	out := entries.clone()
+	for name, s := range out.byName {
+		if v.reg.Extensions[s.value.Type].Ingress {
+			s.disabled = true
+			out.byName[name] = s
+		}
+	}
+	return out
 }
 
 // resolve returns nil for cyclic scopes or descendants of a cycle.
@@ -552,7 +686,7 @@ func (v *validator) resolve(id string) *effective {
 	}
 	if parent != nil {
 		e = &effective{parent.enabled, parent.concurrency, parent.finishing, parent.admission, parent.finishFirst, parent.auth, parent.isolationScope, maps.Clone(parent.refs),
-			parent.bindings.clone(), parent.routes.clone(), parent.extensions.clone(), nil, nil}
+			parent.bindings.clone(), parent.routes.clone(), v.inheritable(parent.extensions), nil, nil}
 	}
 	e.enabled = e.enabled && sc.Enabled
 	e.finishFirst = e.finishFirst || sc.FinishFirst
@@ -834,8 +968,11 @@ func (v *validator) check(i int, scopeID string, e *effective) {
 		if own && registered {
 			v.entrySandbox(p, x, t)
 			v.references(p, v.doc.Scopes[i].Source, x, t)
+			v.entryConnection(p, x, t)
 		}
-		if registered && t.Bindings != nil {
+		// For most types the check is newer than their configs. The scope that
+		// lacks the binding answers for it, which may inherit the entry.
+		if registered && t.Bindings != nil && !v.spares(ptr("scopes", i)+"/") {
 			var missing []string
 			for _, name := range t.Bindings(x.Config) {
 				if b, ok := e.bindings.byName[name]; (!ok || b.disabled) && !slices.Contains(missing, name) {
@@ -849,12 +986,12 @@ func (v *validator) check(i int, scopeID string, e *effective) {
 		if !secrets(x.SecretNames) {
 			v.fail(p+"/secret_names", "unknown_secret", "selected secret name has no effective reference in this scope")
 		}
-		if registered && t.Ingress {
+		if own && registered && t.Ingress {
 			var target struct {
 				Scope string `json:"scope"`
 			}
 			if json.Unmarshal(x.Config, &target) != nil || target.Scope != scopeID {
-				v.fail(p+"/config/scope", "ingress_target_mismatch", "ingress target scope must be the containing scope; override or disable the inherited entry")
+				v.fail(p+"/config/scope", "ingress_target_mismatch", "an entry that brings events in brings them to the scope it is in: name that scope, or leave scope out")
 			}
 		}
 	}
@@ -965,7 +1102,7 @@ func (v *validator) registration(p string, b Binding) {
 	// Executor config is opaque to core and strictly checked by its owner.
 	// Only the owner's diagnostics are echoed (owned), never its error text.
 	if owner, ok := exec.(ConfigValidator); ok {
-		if err := owner.ValidateConfig(b.Config, b.SecretNames); err != nil {
+		if err := v.refusal(p, validateExecutorConfig(owner, b, b.Config, b.SecretNames)); err != nil {
 			v.owned(p+"/config", err, fmt.Sprintf("executor %s rejected this binding config; correct it against the executor's documented config", b.Executor))
 			return // a grant's config would fail the same way
 		}
@@ -974,7 +1111,7 @@ func (v *validator) registration(p string, b Binding) {
 		base := domain.Binding{Config: domain.Payload{Data: b.Config}, Grants: b.domainGrants()}
 		for k, g := range b.Grants {
 			granted, _ := base.Granted([]string{g.Name})
-			if err := owner.ValidateConfig(granted.Config.Data, b.SecretNamesWith([]string{g.Name})); err != nil {
+			if err := v.refusal(p, validateExecutorConfig(owner, b, granted.Config.Data, b.SecretNamesWith([]string{g.Name}))); err != nil {
 				v.unasked.note(err)
 				v.diags = append(v.diags, withGrant(p, k, g, err, fmt.Sprintf("executor %s rejected this binding config with the grant applied; correct it against the executor's documented config", b.Executor))...)
 			}
@@ -1122,6 +1259,9 @@ func (v *validator) secretStore(st SecretStoreSettings) {
 	switch {
 	case st.Scheme == "", st.Scheme == StoreKeyring, st.Scheme == StoreFile:
 	case v.reg.WritableSecretSchemes[st.Scheme]:
+		if check := v.reg.SecretStoreConfig[st.Scheme]; check != nil && !v.spares("settings/secret_store") {
+			v.owned("settings/secret_store/config", check(st.Config), "the store of this scheme refuses this config; correct it against the store's documented config")
+		}
 	case v.reg.SecretSchemes[st.Scheme] != "":
 		v.fail("settings/secret_store/scheme", "invalid_value", "the package that provides this scheme only reads it; name keyring, file or a scheme a package stores")
 	default:
@@ -1141,8 +1281,17 @@ func (v *validator) sandboxed(p string, b Binding) {
 		check, ok := v.reg.Sandboxes[b.Sandbox.Provider]
 		if !ok {
 			v.fail(p+"/sandbox/provider", "unknown_registration", "sandbox provider is not registered; use a registered provider"+registeredNames(v.reg.Sandboxes, b.Sandbox.Provider))
-		} else if check != nil {
-			v.owned(p+"/sandbox/config", check(b.Sandbox.Config), fmt.Sprintf("sandbox provider %s rejected this config; correct it against the provider's documented config", b.Sandbox.Provider))
+		} else {
+			var err error
+			if check != nil {
+				err = check(b.Sandbox.Config)
+			}
+			v.owned(p+"/sandbox/config", err, fmt.Sprintf("sandbox provider %s rejected this config; correct it against the provider's documented config", b.Sandbox.Provider))
+			if short := v.reg.SandboxShortfall[b.Sandbox.Provider]; short != nil && err == nil && !v.spares(p) {
+				v.launchNeeds(b, func(needs extension.SandboxNeeds) []string { return short(b.Sandbox.Config, needs) }, func(need, with string) {
+					v.fail(p+"/sandbox/config", "sandbox_grant", fmt.Sprintf("this binding's sandbox doesn't allow %q, which executor %s needs at every launch%s, so every run would fail with sandbox_denied; add it to the policy", need, b.Executor, with))
+				})
+			}
 		}
 	}
 	if owner, ok := v.reg.Executors[b.Executor].(SandboxChecker); ok && b.Container == nil {
@@ -1220,29 +1369,37 @@ func (v *validator) contained(p string, b Binding) {
 // with its config alone and with each grant applied: such a binding would
 // fail every run with sandbox_denied before its executor started.
 func (v *validator) containerGrant(p string, b Binding, cfg extension.ContainerConfig) {
+	v.launchNeeds(b, func(needs extension.SandboxNeeds) []string { return extension.ContainerShortfall(cfg, needs) }, func(need, with string) {
+		kind, what, _ := strings.Cut(need, " ")
+		switch kind {
+		case "host":
+			v.fail(p+"/container/config/network/allow", "container_grant", fmt.Sprintf("this binding's container doesn't allow %s, which executor %s reaches at every launch%s, so every run would fail with sandbox_denied; add it to network.allow", what, b.Executor, with))
+		case "write":
+			v.fail(p+"/container/config/write", "container_grant", fmt.Sprintf("this binding's container doesn't grant write to %s, which executor %s writes at every launch%s, so every run would fail with sandbox_denied; add it to write", what, b.Executor, with))
+		default:
+			v.fail(p+"/container/config/read", "container_grant", fmt.Sprintf("this binding's container doesn't grant read of %s, which executor %s reads at every launch%s, so every run would fail with sandbox_denied; add it to read or write", what, b.Executor, with))
+		}
+	})
+}
+
+// launchNeeds reports, once each, what a confinement falls short of what the
+// binding's executor says every launch needs (extension.LaunchNeeder), with
+// its config alone and with each grant applied.
+func (v *validator) launchNeeds(b Binding, short func(extension.SandboxNeeds) []string, fail func(need, with string)) {
 	owner, ok := v.reg.Executors[b.Executor].(extension.LaunchNeeder)
 	if !ok {
 		return
 	}
 	seen := map[string]bool{}
 	report := func(config json.RawMessage, grant string) {
-		for _, need := range extension.ContainerShortfall(cfg, owner.LaunchNeeds(config)) {
-			if seen[need] {
-				continue
-			}
-			seen[need] = true
-			with := ""
-			if grant != "" {
-				with = " with grant " + grant + " applied"
-			}
-			kind, what, _ := strings.Cut(need, " ")
-			switch kind {
-			case "host":
-				v.fail(p+"/container/config/network/allow", "container_grant", fmt.Sprintf("this binding's container doesn't allow %s, which executor %s reaches at every launch%s, so every run would fail with sandbox_denied; add it to network.allow", what, b.Executor, with))
-			case "write":
-				v.fail(p+"/container/config/write", "container_grant", fmt.Sprintf("this binding's container doesn't grant write to %s, which executor %s writes at every launch%s, so every run would fail with sandbox_denied; add it to write", what, b.Executor, with))
-			default:
-				v.fail(p+"/container/config/read", "container_grant", fmt.Sprintf("this binding's container doesn't grant read of %s, which executor %s reads at every launch%s, so every run would fail with sandbox_denied; add it to read or write", what, b.Executor, with))
+		with := ""
+		if grant != "" {
+			with = " with grant " + grant + " applied"
+		}
+		for _, need := range short(extension.LaunchNeedsOf(owner, config, b.PassEnv)) {
+			if !seen[need] {
+				seen[need] = true
+				fail(need, with)
 			}
 		}
 	}
@@ -1273,6 +1430,24 @@ func (v *validator) containerConnection(p string, b Binding) {
 		return
 	}
 	v.fail(p+"/container/config/connection", "unknown_connection", "no connection has this id; define it under connections or remove connection")
+}
+
+// entryConnection refuses an entry without a connection of the type its own
+// needs: its extension could do nothing with it, and some would refuse the
+// whole configuration for it, other scopes' entries included.
+func (v *validator) entryConnection(p string, x Extension, t ExtensionType) {
+	if t.Connection == "" || v.spares(p) {
+		return
+	}
+	if x.Connection == "" {
+		v.fail(p, "connection_required", "an entry of type "+x.Type+" needs a connection of type "+t.Connection+"; name one in its connection")
+		return
+	}
+	for _, c := range v.doc.Connections {
+		if c.ID == x.Connection && c.Type != t.Connection {
+			v.fail(p+"/connection", "connection_type", "an entry of type "+x.Type+" needs a connection of type "+t.Connection+", and this one is of type "+c.Type)
+		}
+	}
 }
 
 // entrySandbox checks an extension entry's sandbox: only a type that
@@ -1310,6 +1485,15 @@ type ResourceModer = extension.ResourceModer
 // reject its binding config at load/apply time instead of at launch.
 type ConfigValidator interface {
 	ValidateConfig(config json.RawMessage, secretNames []string) error
+}
+
+// validateExecutorConfig has b's executor check config, one b runs with,
+// knowing whether b has a resource when it asks to.
+func validateExecutorConfig(owner ConfigValidator, b Binding, config json.RawMessage, secretNames []string) error {
+	if r, ok := owner.(extension.ResourceConfigValidator); ok {
+		return r.ValidateConfigWithResource(config, secretNames, b.Resource != nil)
+	}
+	return owner.ValidateConfig(config, secretNames)
 }
 
 func (v *validator) operation(op string) bool {
@@ -1395,7 +1579,7 @@ func (v *validator) declareEntryOperations() {
 			p := fmt.Sprintf("scopes/%d/extensions/%d", i, j)
 			var err error
 			if t.Validate != nil {
-				err = t.Validate(x.Config, x.SecretNames)
+				err = v.refusal(p, t.Validate(x.Config, x.SecretNames))
 			}
 			if v.entryChecked == nil {
 				v.entryChecked, v.entryOps, v.slotOps = map[string]error{}, map[string]entryOperation{}, map[[2]int][]string{}
@@ -1594,7 +1778,7 @@ func (v *validator) snapshot() *Snapshot {
 		s.Scopes[id] = &EffectiveScope{ID: id, ParentID: domain.ID(sc.Parent), Name: sc.Name, Enabled: e.enabled,
 			Concurrency: e.concurrency, FinishingSlots: e.finishing, AdmissionLimit: e.admission, FinishFirst: e.finishFirst, Authorization: e.auth, IsolationScope: domain.ID(e.isolationScope),
 			Bindings: e.activeBindings(), Routes: e.routes.active(), Extensions: e.extensions.active(), SecretRefs: e.refs, Source: sc.Source,
-			EntryOperations: slices.Clone(e.entryOps)}
+			EntryOperations: slices.Clone(e.entryOps), inherited: e.inherited(v.index[sc.ID])}
 	}
 	s.EntryOperations = v.registeredEntryOperations(s)
 	s.Includes = v.doc.Submitted()
@@ -1704,6 +1888,27 @@ func (v *validator) registeredEntryOperations(s *Snapshot) map[string][]extensio
 			out = map[string][]extension.EntryOperation{}
 		}
 		out[d.owner] = append(out[d.owner], extension.EntryOperation{Entry: d.entry, EntryOperationDecl: d.decl, Scopes: scopes[name]})
+	}
+	return out
+}
+
+// inherited are the scope's enabled entries that another scope than the one at
+// index i declares.
+func (e *effective) inherited(i int) map[scopeEntry]bool {
+	out := map[scopeEntry]bool{}
+	from := func(kind EntryKind, name string, disabled bool, scope int) {
+		if !disabled && scope != i {
+			out[scopeEntry{kind, name}] = true
+		}
+	}
+	for name, s := range e.bindings.byName {
+		from(KindBinding, name, s.disabled, s.scope)
+	}
+	for name, s := range e.routes.byName {
+		from(KindRoute, name, s.disabled, s.scope)
+	}
+	for name, s := range e.extensions.byName {
+		from(KindExtension, name, s.disabled, s.scope)
 	}
 	return out
 }

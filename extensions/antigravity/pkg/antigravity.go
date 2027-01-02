@@ -26,6 +26,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/antigravity"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
 	"github.com/open-conduit/open-conduit/storage"
@@ -56,7 +57,7 @@ func Manifest() protocol.Manifest {
 			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, SessionPaths: antigravity.SessionPaths(), LaunchNames: antigravity.LaunchNames(), Fields: antigravity.BindingFields()}},
 			Setup:      protocol.DeclareSetup(antigravity.Setup.SetupInfo()),
 			Tasks:      []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
-			Checks:     []protocol.CheckDecl{{Name: antigravity.InstalledCheckName, Offline: true}, {Name: antigravity.AuthCheckName, Deep: true}},
+			Checks:     []protocol.CheckDecl{{Name: antigravity.InstalledCheckName, Offline: true}, {Name: antigravity.AuthCheckName, Deep: true}, {Name: antigravity.ConfigCheckName, Config: true}, {Name: antigravity.PlaybookCheckName, Offline: true}},
 			WorkErased: true}}
 }
 
@@ -238,7 +239,7 @@ func Build() *sdk.Extension {
 			if p.Kind != protocol.ValidateExecutor {
 				return nil
 			}
-			return antigravity.ValidateConfig(p.Config, p.SecretNames)
+			return antigravity.ValidateConfigWithResource(p.Config, p.SecretNames, p.Resource)
 		},
 		Executors: map[string]extension.Executor{Name: x},
 		WorkErased: func(ctx context.Context, _ *sdk.Host, erased extension.WorkErasure) ([]domain.CorrelationKey, error) {
@@ -261,6 +262,12 @@ func Build() *sdk.Extension {
 		CheckRuns: map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){
 			antigravity.InstalledCheckName: func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
 				return antigravity.CheckInstalled(ctx, p.Config, antigravity.CLI{}), nil
+			},
+			antigravity.ConfigCheckName: func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
+				return modelprovider.RunCheck(ctx, antigravity.ConfigCheck(), p.Config), nil
+			},
+			antigravity.PlaybookCheckName: func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
+				return modelprovider.RunCheck(ctx, antigravity.PlaybookCheck(), p.Config), nil
 			},
 			antigravity.AuthCheckName: func(ctx context.Context, h *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
 				return antigravity.CheckAuth(ctx, p.Config, antigravity.AuthOptions{Secrets: func(ctx context.Context, scope domain.ID, binding string, names []string) (map[string]string, error) {

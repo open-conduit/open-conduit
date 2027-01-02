@@ -419,6 +419,58 @@ func TestIssuesRouteNamesAuthors(t *testing.T) {
 	}
 }
 
+// A route that matches labels claims only what carries one, in any case, and
+// leaves the rest to the next route. It admits nothing the entry doesn't, and a
+// claim by hand goes by the labels the issue had.
+func TestRouteMatchesLabels(t *testing.T) {
+	scope := scopeWith(t, `{"namespace":"`+ns+`","scope":"eng","repo":"`+repo+`","track_pull_requests":true}`)
+	const docs, docPulls = `{"match":{"labels":["Docs","guide"]}}`, `{"claim":"pull_requests","match":{"labels":["docs"]}}`
+	issue := func(association string, labels ...string) domain.AcceptedEvent {
+		return event(gh.TypeIssueOpen, "issue/1", gh.SchemaIssue, gh.IssuePayload{Repo: repo, Number: 1, State: "open", Labels: labels, Author: "alice", AuthorAssociation: association})
+	}
+	pull := func(labels ...string) domain.AcceptedEvent {
+		return event(gh.TypePullOpen, gh.PullRequestKey(7), gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 7, State: "open", Labels: labels, Author: "alice", AuthorAssociation: "OWNER"})
+	}
+	claim := func(data any) domain.AcceptedEvent {
+		e := event(gh.TypeClaimRequested, "issue/1", gh.SchemaClaim, data)
+		e.Event.Source = extension.ActionSource
+		return e
+	}
+	for name, tc := range map[string]struct {
+		config string
+		e      domain.AcceptedEvent
+		reason string // "" when claimed
+	}{
+		"a label it names":           {docs, issue("OWNER", "bug", "docs"), ""},
+		"none of them":               {docs, issue("OWNER", "bug"), "the issue has none of this route's labels (Docs, guide)"},
+		"no label, the next route":   {`{}`, issue("OWNER"), ""},
+		"a stranger's":               {docs, issue("NONE", "docs"), "is NONE on the repository"},
+		"a skip label":               {docs, issue("OWNER", "docs", "backlog"), "skip label backlog"},
+		"a PR with it":               {docPulls, pull("docs"), ""},
+		"a PR without":               {docPulls, pull("bug"), "the PR has none of this route's labels (docs)"},
+		"claimed by hand":            {docs, claim(map[string]any{"number": 1, "labels": []string{"guide"}}), ""},
+		"claimed by hand without it": {docs, claim(map[string]any{"number": 1}), "none of this route's labels"},
+		"claimed, the next route":    {`{}`, claim(map[string]any{"number": 1}), ""},
+	} {
+		if d := matchRoute(t, scope, tc.config, tc.e, nil); d.Match != (tc.reason == "") || !strings.Contains(d.Reason, tc.reason) {
+			t.Errorf("%s: %+v", name, d)
+		}
+	}
+	held := &domain.Work{ID: "work/h", Kind: gh.WorkKindHeld}
+	comment := event(gh.TypeCommentHuman, "issue/1", gh.SchemaComment, gh.CommentPayload{Author: "alice", Kind: gh.KindIssue, Body: "also the footer"})
+	if d := matchRoute(t, scope, docs, comment, held); d.Match || !strings.Contains(d.Reason, "without match") {
+		t.Fatalf("a held issue's comment: %+v", d)
+	}
+	if d := matchRoute(t, scope, docs, comment, &domain.Work{ID: "work/1", Kind: gh.WorkKind}); !d.Match {
+		t.Fatalf("news of a claimed issue, which it need not match any more: %+v", d)
+	}
+	for config, path := range map[string]string{`{"match":{"label":["docs"]}}`: "/match/label", `{"match":{"labels":[""]}}`: "/match/labels/0", `{"claim":"acknowledgements","match":{"labels":["docs"]}}`: "/match"} {
+		if d := extension.ConfigDiagnostics(gh.ValidateRoute([]byte(config))); len(d) != 1 || d[0].Path != path {
+			t.Errorf("%s: %+v", config, d)
+		}
+	}
+}
+
 // A pull_requests route claims each open PR's copy as the PR's own Work,
 // whether or not an issue's Work owns the PR's issue key, and hands it only
 // the copies' news; an issues route never touches the PR's Work.

@@ -202,7 +202,7 @@ func Build(o Options) *sdk.Extension {
 		return []protocol.Source{{Namespace: entryNamespace(e), ScopeID: e.ScopeID}}, nil
 	})
 	ext.Manifest.Provides.Extensions[0].Fields = []protocol.FieldDecl{
-		{Name: "scope", Help: "the scope the entry is in", Required: true},
+		{Name: "scope", Help: "the containing scope's id, which it is when left out"},
 		{Name: "webhook_secret", Help: "names a selected scope secret, any long random value, that the token in the entry's URL is derived from; rotating it revokes the URL", Required: true},
 	}
 	ext.Route(Name, Route{}, sdk.RouteConfig())
@@ -213,6 +213,8 @@ func Build(o Options) *sdk.Extension {
 	ext.WorkKind(KindMessage)
 	ext.Check(Name, func(ctx context.Context, _ *sdk.Host, _ bool) (string, error) { return st.check(ctx, false) })
 	ext.Check(Name+"-urls", func(ctx context.Context, _ *sdk.Host, _ bool) (string, error) { return st.check(ctx, true) }, sdk.Deep())
+	ext.Manifest.Provides.Checks = append(ext.Manifest.Provides.Checks, protocol.CheckDecl{Name: Name + "-config", Config: true})
+	ext.CheckRuns = map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){Name + "-config": configCheck(reviewConfig)}
 	info := Setup{}.SetupInfo()
 	ext.Manifest.Provides.Setup = protocol.DeclareSetup(info)
 	ext.Setups = map[string]extension.Setup{info.Type: Setup{}}

@@ -248,3 +248,38 @@ func TestCheckConfigProbe(t *testing.T) {
 		t.Errorf("executor's view of the probed binding %+v", b)
 	}
 }
+
+// A route's config is in the view of the extension that declares its handler
+// alone, and what a scope takes from its parent as it is says so, for a check
+// to report it once.
+func TestCheckConfigRoutesAndInheritance(t *testing.T) {
+	reg := registry(withShell())
+	reg.Handlers["acme_route"], reg.Operations = true, []string{"acme.ping"}
+	s, err := config.Validate([]byte(`{"version":1,"settings":{"webhooks":{"addr":"127.0.0.1:0"}},"connections":[],"scopes":[
+		{"id":"top","name":"Top","authorization":{"connections":[],"operations":["acme.ping"],"read_scopes":[]},
+		 "bindings":[{"name":"b","executor":"shell","operations":["acme.ping"],"config":{"command":"true"}}],
+		 "routes":[{"name":"r","handler":"acme_route","binding":"b","active_policy":"queue","config":{"k":1}}]},
+		{"id":"under","name":"Under","parent":"top",
+		 "bindings":[{"name":"b","executor":"shell","operations":["acme.ping"],"config":{"command":"false"}}]}]}`), reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := checkConfig(s, &installed{m: protocol.Manifest{Name: "acme", Provides: protocol.Provides{Routes: []protocol.RouteDecl{{Handler: "acme_route"}}}}}, nil, "", nil)
+	if len(own.Scopes) != 2 {
+		t.Fatalf("scopes %+v", own.Scopes)
+	}
+	top, under := own.Scopes[0], own.Scopes[1]
+	if string(top.Routes[0].Config) != `{"k":1}` || top.Routes[0].Inherited || top.Bindings[0].Inherited {
+		t.Errorf("the scope that declares them: %+v", top)
+	}
+	if string(under.Routes[0].Config) != `{"k":1}` || !under.Routes[0].Inherited || under.Bindings[0].Inherited {
+		t.Errorf("the scope that takes the route and replaces the binding: %+v", under)
+	}
+	other := checkConfig(s, &installed{m: protocol.Manifest{Name: "acme", Provides: protocol.Provides{Operations: []protocol.OperationDecl{{Name: "acme.ping", Kind: protocol.OperationHandler}}}}}, nil, "", nil)
+	if other.Scopes[0].Routes[0].Config != nil {
+		t.Errorf("another extension's view has the route's config: %+v", other.Scopes[0].Routes)
+	}
+	if !listens(Options{}, s) || listens(Options{}, nil) || !listens(Options{WebhookAddr: "127.0.0.1:0"}, nil) {
+		t.Error("whether there is a webhook listener")
+	}
+}

@@ -45,7 +45,7 @@ func base() protocol.Manifest {
 		p.Families = append(p.Families, protocol.Family{Type: t, Loss: derivedLoss})
 	}
 	p.Schemas = []protocol.SchemaDecl{{Name: "schedule.trigger", Versions: []int{1}}, {Name: "schedule.run", Versions: []int{1}}}
-	p.Checks = []protocol.CheckDecl{{Name: Name}, {Name: Name + "-webhooks"}}
+	p.Checks = []protocol.CheckDecl{{Name: Name}, {Name: Name + "-webhooks"}, {Name: Name + "-config"}}
 	return protocol.Manifest{Protocol: []int{protocol.Version}, Name: Name, Version: Version, Title: "Scheduled jobs",
 		Summary: "Runs jobs on a timetable, on a webhook or on code-host events, each as its own standing Work, and announces each finished run.",
 		Command: protocol.HostRunCommand(Name), Provides: p}

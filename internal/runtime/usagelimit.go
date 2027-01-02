@@ -598,7 +598,7 @@ func (s *Scheduler) handBackInTx(tx storage.Tx, now time.Time, id domain.ID, res
 	if _, err = requeueInputsInTx(tx, w.ID, x.ID, state.InputEventIDs); err != nil {
 		return domain.Work{}, err
 	}
-	if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w); err != nil {
+	if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w, state.Binding.Name); err != nil {
 		return domain.Work{}, err
 	}
 	state.StartCharge, state.MetOutage, state.Excluded, state.LaunchState = nil, nil, true, launchState

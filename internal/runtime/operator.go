@@ -50,6 +50,8 @@ type Hold struct {
 	// Person is, for a budget hold, the budget of the person who asked for the
 	// Work that is used up; nil when only other budgets are.
 	Person *PersonBudgetHold `json:"person,omitempty"`
+	// Binding is, for a budget hold, the one that was to run the turn.
+	Binding string `json:"binding,omitempty"`
 	// Capacity is what a capacity hold waits for; nil on one an earlier
 	// version placed.
 	Capacity *CapacityHold `json:"capacity,omitempty"`
@@ -492,7 +494,7 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 			return ErrGateHold
 		}
 		if h.Kind == HoldKindBudget {
-			if over, e := overPinnedInTx(tx, c.now(), c.scheduler.options.Budgets, w); e != nil {
+			if over, e := overPinnedInTx(tx, c.now(), c.scheduler.options.Budgets, w, h.Binding); e != nil {
 				return e
 			} else if over {
 				return ErrBudgetPinned

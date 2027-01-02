@@ -521,7 +521,7 @@ type dispatchRecord struct {
 }
 
 type workflowRunInput struct {
-	Workflow string         `json:"workflow" doc:"the workflow file to start, such as release.yml; only the ones the repository's entry lists in workflows"`
+	Workflow string         `json:"workflow" doc:"the workflow file to start, such as release.yml; only the ones an operator listed in workflows, for the repository or for this run's binding"`
 	Ref      string         `json:"ref,omitempty" doc:"the branch or tag to run it on; defaults to the repository's base branch"`
 	Inputs   map[string]any `json:"inputs,omitempty" doc:"the workflow's workflow_dispatch inputs by name: strings, numbers or booleans"`
 	Repo     string         `json:"repo,omitempty" doc:"the repository (owner/name) the workflow is in; defaults to this Work's own, else this project's only one"`
@@ -541,11 +541,18 @@ func (t *Tools) workflowRun(ctx context.Context, b *bound, data json.RawMessage)
 		return nil, err
 	}
 	repo := src.Settings.Repo
-	if !slices.Contains(src.Settings.Workflows, in.Workflow) {
-		if len(src.Settings.Workflows) == 0 {
-			return nil, refuse("workflow_not_allowed", "%s's entry allows no workflow to be started; the operator lists the ones it may in the entry's workflows", repo)
+	// A binding's own list for the repository is all it may start there.
+	may, where := src.Settings.Workflows, "the repository's entry"
+	if b.access != nil {
+		if r := b.access.of(repo); r != nil && r.Workflows != nil {
+			may, where = r.Workflows, "this run's binding, in its access.github,"
 		}
-		return nil, refuse("workflow_not_allowed", "%s's entry allows only %s to be started, not %s", repo, strings.Join(src.Settings.Workflows, ", "), in.Workflow)
+	}
+	if !slices.Contains(may, in.Workflow) {
+		if len(may) == 0 {
+			return nil, refuse("workflow_not_allowed", "%s allows no workflow of %s to be started; the operator lists the ones it may in workflows, in the entry or for one binding in its access.github", where, repo)
+		}
+		return nil, refuse("workflow_not_allowed", "%s allows only %s of %s to be started, not %s", where, strings.Join(may, ", "), repo, in.Workflow)
 	}
 	if len(in.Inputs) > 25 {
 		return nil, refuse("invalid_input", "a workflow takes at most 25 inputs")

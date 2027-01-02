@@ -34,7 +34,7 @@ func base() protocol.Manifest {
 	p := protocol.Provides{
 		Schemas:   []protocol.SchemaDecl{{Name: "slack.message", Versions: []int{1}}, {Name: "slack.message.removed", Versions: []int{1}}, {Name: "slack.reply", Versions: []int{1}}, {Name: "slack.tool", Versions: []int{1}}, {Name: "slack.thread.opened", Versions: []int{1}}, {Name: "slack.feedback", Versions: []int{1}}, {Name: "slack.refused", Versions: []int{1}}},
 		WorkKinds: []protocol.WorkKindDecl{{Kind: sl.WorkKind}},
-		Checks:    []protocol.CheckDecl{{Name: Name}, {Name: Name + "-auth"}},
+		Checks:    []protocol.CheckDecl{{Name: Name}, {Name: Name + "-auth"}, {Name: Name + "-config"}},
 		Playbooks: PlaybooksDir,
 	}
 	for _, f := range sl.Families() {

@@ -74,6 +74,7 @@ import {
   OperationError,
   ProtocolError,
   SecretRefusal,
+  wireDiagnostic,
 } from "./errors.ts";
 import { type DeliveryInput, Host, type Put, base64, toBytes } from "./host.ts";
 import {
@@ -353,6 +354,8 @@ export type ChoicesFn<C> = (
 ) => ChoiceListResult | Promise<ChoiceListResult>;
 
 export interface EntryTypeSpec<S extends Type<unknown>> {
+  /** The connection type every entry needs: config check refuses one without it. */
+  connection?: string;
   /** The entry's config schema. A config it refuses is invalid before the daemon applies it. */
   config: S;
   /**
@@ -459,6 +462,8 @@ export interface SourceAddress {
 }
 
 export interface IngressTypeSpec<S extends Type<unknown>, D> {
+  /** The connection type every entry needs: config check refuses one without it. */
+  connection?: string;
   /** The entry's config schema, as for entryType. */
   config: S;
   /** Checks the schema can't express, as for entryType. */
@@ -638,6 +643,8 @@ export interface SecretSchemeSpec {
   summary?: string;
   serve: (r: SecretRequest, ctx: Context) => string | Promise<string>;
   store?: (w: SecretWrite, ctx: Context) => string | Promise<string>;
+  /** The store's config schema (settings.secret_store.config): validate (kind secret_store) refuses a config it doesn't match, before a value is stored. */
+  storeConfig?: Type<unknown>;
   delete?: (d: SecretDeleteRequest, ctx: Context) => void | Promise<void>;
 }
 
@@ -1080,6 +1087,8 @@ export class Extension {
   readonly #checks = new Map<string, CheckFn>();
   readonly #tasks = new Map<string, TaskFn>();
   readonly #entryTypes = new Map<string, EntryType>();
+  /** The connection type an entry of each type needs, if any. */
+  readonly #entryConnections = new Map<string, string | undefined>();
   readonly #routes = new Map<string, RouteHandler>();
   readonly #triggers = new Map<string, (inputs: Event[]) => number>();
   readonly #secrets = new Map<string, SecretSchemeSpec>();
@@ -1269,6 +1278,7 @@ export class Extension {
     type: string,
     spec: EntryTypeSpec<S>,
   ): this {
+    this.#entryConnections.set(type, spec.connection);
     return this.#entryType(
       type,
       spec.config,
@@ -1296,6 +1306,7 @@ export class Extension {
     const name = this.manifest.name;
     if (spec.addresses !== undefined && spec.webhook === undefined)
       throw new Error(`sdk: ${type}: addresses needs webhook`);
+    this.#entryConnections.set(type, spec.connection);
     const families = spec.families.map((f) => ({
       type: f.type,
       re_derivable: f.re_derivable,
@@ -1412,8 +1423,10 @@ export class Extension {
           : undefined,
     });
     const fields = Object.keys(choices);
+    const connection = this.#entryConnections.get(type);
     (this.manifest.provides.extensions ??= []).push({
       type,
+      ...(connection === undefined ? {} : { connection }),
       ...(ingress ? { ingress: true } : {}),
       ...(namespaces ? { sources: true } : {}),
       ...(fields.length > 0 ? { choices: fields } : {}),
@@ -1504,6 +1517,7 @@ export class Extension {
       scheme,
       ...(spec.summary === undefined ? {} : { summary: spec.summary }),
       ...(writable ? { writable: true } : {}),
+      ...(writable && spec.storeConfig ? { store_config: true } : {}),
     });
     return this;
   }
@@ -2100,12 +2114,22 @@ export class Extension {
     return this;
   }
 
-  /** Registers a doctor check and declares it. */
-  check(name: string, fn: CheckFn, o: { deep?: boolean } = {}): this {
+  /**
+   * Registers a doctor check and declares it. With `config` it reads nothing
+   * but `ctx.config`, so `open-conduit config check` runs it too and shows
+   * each of a `warn` result's `items` as a warning.
+   */
+  check(
+    name: string,
+    fn: CheckFn,
+    o: { deep?: boolean; config?: boolean } = {},
+  ): this {
     this.#checks.set(name, fn);
-    (this.manifest.provides.checks ??= []).push(
-      o.deep ? { name, deep: true } : { name },
-    );
+    (this.manifest.provides.checks ??= []).push({
+      name,
+      ...(o.deep ? { deep: true } : {}),
+      ...(o.config ? { config: true } : {}),
+    });
     return this;
   }
 
@@ -2668,6 +2692,65 @@ export class Server {
     this.#conn.close();
   }
 
+  async #validate(p: ValidateParams): Promise<unknown> {
+    const served = this.#ext._served();
+    if (p.kind === "sources") {
+      const of = served.entryTypes.get(p.type)?.namespaces;
+      if (of === undefined || p.entry?.type !== p.type)
+        throw new ProtocolError(Code.Invalid, "no sources for this entry");
+      const scope_id = p.entry.scope_id;
+      return {
+        sources: of(p.entry).map((namespace) => ({ namespace, scope_id })),
+      };
+    }
+    // The host shows the operator a ConfigError's diagnostics; of any
+    // other refusal, only that the config is invalid.
+    if (p.kind === "extension")
+      await served.entryTypes.get(p.type)?.validate(p.config);
+    if (p.kind === "access" && p.type === this.#ext.manifest.name)
+      await served.access?.(p.config);
+    if (p.kind === "route") await served.routes.get(p.type)?.validate(p.config);
+    if (p.kind === "verifier")
+      await served.verifiers.get(p.type)?.validate(p.config);
+    if (p.kind === "container")
+      await served.containers.get(p.type)?.validate(p.config);
+    if (
+      p.kind === "resource" ||
+      p.kind === "resource_mode" ||
+      p.kind === "resource_sandbox" ||
+      p.kind === "resource_site"
+    ) {
+      const r = served.resources.get(p.type);
+      return r === undefined ? {} : r.validate(p);
+    }
+    if (p.kind === "sandbox")
+      return (await served.sandboxes.get(p.type)?.validate(p)) ?? {};
+    if (p.kind === "secret_store") {
+      const schema = served.secrets.get(p.type)?.storeConfig;
+      if (schema !== undefined) await validateConfig(schema, p.config);
+    }
+    if (p.kind === "tunnel")
+      await served.tunnels.get(p.type)?.validate(p.config);
+    if (p.kind === "backup_destination")
+      await served.backups.get(p.type)?.validate(p.config);
+    if (p.kind === "executor")
+      await served.executors.get(p.type)?.validate(p.config);
+    if (
+      p.kind === "executor_mode" ||
+      p.kind === "executor_playbook" ||
+      p.kind === "executor_probe" ||
+      p.kind === "executor_needs" ||
+      p.kind === "executor_folder"
+    ) {
+      const x = served.executors.get(p.type);
+      if (x !== undefined) return x.answer(p);
+      // As a type without the hook answers: no mode, playbook, probe
+      // or needs, and the folder's config unchanged.
+      return p.kind === "executor_folder" ? { config: p.config ?? {} } : {};
+    }
+    return {};
+  }
+
   async #handle(
     method: string,
     raw: unknown,
@@ -2694,62 +2777,18 @@ export class Server {
         return {};
       case "validate": {
         const p = params(ValidateParams, raw);
-        if (p.kind === "sources") {
-          const of = served.entryTypes.get(p.type)?.namespaces;
-          if (of === undefined || p.entry?.type !== p.type)
-            throw new ProtocolError(Code.Invalid, "no sources for this entry");
-          const scope_id = p.entry.scope_id;
-          return {
-            sources: of(p.entry).map((namespace) => ({ namespace, scope_id })),
-          };
+        try {
+          return await this.#validate(p);
+        } catch (err) {
+          // Refused only by rules added later: the host says what comes of it.
+          if (
+            err instanceof ConfigError &&
+            err.diagnostics.length > 0 &&
+            err.diagnostics.every((d) => d.later === true)
+          )
+            return { later_refusals: err.diagnostics.map(wireDiagnostic) };
+          throw err;
         }
-        // The host shows the operator a ConfigError's diagnostics; of any
-        // other refusal, only that the config is invalid.
-        if (p.kind === "extension")
-          await served.entryTypes.get(p.type)?.validate(p.config);
-        if (p.kind === "access" && p.type === this.#ext.manifest.name)
-          await served.access?.(p.config);
-        if (p.kind === "route")
-          await served.routes.get(p.type)?.validate(p.config);
-        if (p.kind === "verifier")
-          await served.verifiers.get(p.type)?.validate(p.config);
-        if (p.kind === "container")
-          await served.containers.get(p.type)?.validate(p.config);
-        if (
-          p.kind === "resource" ||
-          p.kind === "resource_mode" ||
-          p.kind === "resource_sandbox" ||
-          p.kind === "resource_site"
-        ) {
-          const r = served.resources.get(p.type);
-          return r === undefined ? {} : r.validate(p);
-        }
-        if (p.kind === "sandbox")
-          return (
-            (await served.sandboxes
-              .get(p.type)
-              ?.validate(p.config, p.warnings ?? false)) ?? {}
-          );
-        if (p.kind === "tunnel")
-          await served.tunnels.get(p.type)?.validate(p.config);
-        if (p.kind === "backup_destination")
-          await served.backups.get(p.type)?.validate(p.config);
-        if (p.kind === "executor")
-          await served.executors.get(p.type)?.validate(p.config);
-        if (
-          p.kind === "executor_mode" ||
-          p.kind === "executor_playbook" ||
-          p.kind === "executor_probe" ||
-          p.kind === "executor_needs" ||
-          p.kind === "executor_folder"
-        ) {
-          const x = served.executors.get(p.type);
-          if (x !== undefined) return x.answer(p);
-          // As a type without the hook answers: no mode, playbook, probe
-          // or needs, and the folder's config unchanged.
-          return p.kind === "executor_folder" ? { config: p.config ?? {} } : {};
-        }
-        return {};
       }
       case "operation.call":
       case "operation.wait":

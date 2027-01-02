@@ -61,6 +61,8 @@ type toolsEnv struct {
 	// connection is the connection the agent binding names, pinned on each
 	// new attempt's authority as the runtime pins it from the config.
 	connection string
+	// resource is the agent binding's workspace resource, pinned as connection is.
+	resource *extension.BindingResource
 	// executor is the agent binding's, one of agentExecutors, as of the next
 	// putScope; "" is "fixture".
 	executor string
@@ -195,7 +197,7 @@ func (e *toolsEnv) compose() {
 				g.Connection = e.connection
 				return g, err
 			}
-			return runtime.ToolbeltGrant{Operations: agentOps, EventTypes: belt.EventTypes(), Connection: e.connection}, nil
+			return runtime.ToolbeltGrant{Operations: agentOps, EventTypes: belt.EventTypes(), Connection: e.connection, Resource: e.resource}, nil
 		},
 		AuthorizeAlias: authorize,
 		Access: func(runtime.AuthorityCheck, string) (json.RawMessage, error) {

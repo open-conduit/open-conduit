@@ -324,6 +324,8 @@ Per-lease and per-repository locks serialise concurrent users and git's worktree
   Otherwise it is retained (failed or cancelled run, failed setup or an unknown owner).
   A `work` or `clone` workspace is removed when its Work completes and retained when the Work fails or is cancelled.
   Retention lasts `retain_failed_seconds` (default one day), and removal follows on a later pass.
+  With 0, one that failed or was cancelled is removed as a completed one is.
+  One that is kept for what it holds, as above, or for an unknown owner, still stays for a day.
 - **Removal.**
   Removal first stops stray processes whose command line names the workspace or whose working directory is inside it, with their descendants.
   It spares the daemon and its ancestors, and is the backstop for anything that escaped the execution's process group.
@@ -473,7 +475,7 @@ Kept workspaces show as `info spare_kept` when nothing else needs attention, and
 | `sign` | Keep signing (default false). |
 | `copy`, `setup`, `setup_when`, `setup_timeout_seconds` | See [above](#copy-setup-and-environment). |
 | `dotenv` | Opt into the checkout `.env` layer (default false). |
-| `retain_failed_seconds` | Failure retention (default 86400). |
+| `retain_failed_seconds` | Failure retention (default 86400); 0 keeps no failed workspace. |
 | `disk_full_percent`, `disk_reserve_bytes` | Full-disk refusal threshold (default 90; 100 turns it off) and the most it keeps free (default 10 GiB). See [disk safety](#disk-safety-and-the-spare-workspace-sweep). |
 
 ## Shell executor

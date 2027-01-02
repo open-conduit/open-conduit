@@ -404,13 +404,17 @@ type UsageBudget struct {
 	Period  string `json:"period,omitempty"`
 	ScopeID string `json:"scope_id,omitempty"`
 	// Person is the one person whose budget it is (settings.budgets' person).
-	Person        string             `json:"person,omitempty"`
-	Max           float64            `json:"max"`
-	WarnAt        float64            `json:"warn_at,omitempty"`
-	ResetsAt      string             `json:"resets_at,omitempty"`
-	Counts        []UsageBudgetCount `json:"counts"`
-	CountsLeftOut int                `json:"counts_left_out,omitempty"`
-	Withheld      bool               `json:"withheld,omitempty"`
+	Person string `json:"person,omitempty"`
+	// Binding is the one binding whose turns it counts, and IncludeChildren says
+	// that it counts the scopes below ScopeID too.
+	Binding         string             `json:"binding,omitempty"`
+	IncludeChildren bool               `json:"include_children,omitempty"`
+	Max             float64            `json:"max"`
+	WarnAt          float64            `json:"warn_at,omitempty"`
+	ResetsAt        string             `json:"resets_at,omitempty"`
+	Counts          []UsageBudgetCount `json:"counts"`
+	CountsLeftOut   int                `json:"counts_left_out,omitempty"`
+	Withheld        bool               `json:"withheld,omitempty"`
 }
 
 // UsageBudgetCount is one of a budget's counts: a Work's, a scope's, a person's

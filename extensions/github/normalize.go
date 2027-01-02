@@ -164,6 +164,9 @@ type PullPayload struct {
 	URL               string    `json:"url"`
 	CreatedAt         time.Time `json:"created_at"`
 	Issue             *IssueRef `json:"issue,omitempty"`
+	// IssueBranch says Issue is the one whose branch the head is, by the entry's
+	// branch_pattern, rather than one the body names.
+	IssueBranch bool `json:"issue_branch,omitempty"`
 }
 
 // CommentPayload is a conversation comment, inline review comment or review.
@@ -1131,6 +1134,11 @@ func (n *normalizer) pullObservation(ctx context.Context, p rawPull) (extension.
 		URL: p.HTMLURL, CreatedAt: utc(p.CreatedAt), Issue: ref}
 	if p.State != "closed" {
 		payload.ClosedAt, payload.MergedAt, payload.Merged = nil, nil, false
+	}
+	// Said only of a branch the name alone doesn't show to be the issue's, and of
+	// an open PR, so that the events of any other stay what they were.
+	if number, ok := n.branchIssue(p); ok && ref != nil && ref.Number == number && p.State == "open" && p.Head.Ref != issueBranch(number) {
+		payload.IssueBranch = true
 	}
 	typ, occurred := TypePullOpen, p.CreatedAt
 	switch {

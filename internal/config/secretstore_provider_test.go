@@ -344,3 +344,28 @@ func TestSecretStoreStoredGrant(t *testing.T) {
 		}
 	}
 }
+
+// A provider's store checks its config when the configuration is validated,
+// not when the first secret is written. A stored generation is left as it is.
+func TestSecretStoreConfigIsChecked(t *testing.T) {
+	reg := Registry{SecretSchemes: map[string]string{"vault": "vault"}, WritableSecretSchemes: map[string]bool{"vault": true},
+		SecretStoreConfig: map[string]func(json.RawMessage) error{"vault": func(raw json.RawMessage) error {
+			if strings.Contains(string(raw), "prefx") {
+				return extension.Invalid("/prefx", "unknown_field", "unknown field")
+			}
+			return nil
+		}}}
+	doc := func(field string) []byte {
+		return []byte(`{"version":1,"settings":{"secret_store":{"scheme":"vault","config":{"` + field + `":"prod/"}}},"connections":[],"scopes":[{"id":"root","name":"Root"}]}`)
+	}
+	if _, err := Validate(doc("prefix"), reg); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Validate(doc("prefx"), reg)
+	if d := diagnostics(t, err); len(d) != 1 || d[0].Path != "settings/secret_store/config/prefx" {
+		t.Fatalf("%+v", d)
+	}
+	if _, err = ValidateStored(doc("prefx"), reg); err != nil {
+		t.Fatalf("a stored generation: %v", err)
+	}
+}

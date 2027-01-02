@@ -21,7 +21,13 @@ func TestDockerConfig(t *testing.T) {
 	if _, s, err := ParseConfig([]byte(ok)); err != nil || s.Context != "orbstack" {
 		t.Fatalf("valid config: %+v %v", s, err)
 	}
+	for _, memory := range []string{"8g", "512m", "1.5 GiB", "1073741824"} {
+		if err := ValidateConfig([]byte(`{"image":"` + image + `","provider":{"context":"x"},"limits":{"memory":"` + memory + `"}}`)); err != nil {
+			t.Errorf("memory %s: %v", memory, err)
+		}
+	}
 	for name, raw := range map[string]string{
+		"bad memory":      `{"image":"` + image + `","provider":{"context":"x"},"limits":{"memory":"lots"}}`,
 		"no settings":     `{"image":"` + image + `"}`,
 		"no context":      `{"image":"` + image + `","provider":{}}`,
 		"bad context":     `{"image":"` + image + `","provider":{"context":"a b"}}`,

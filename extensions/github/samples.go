@@ -62,6 +62,9 @@ func (r Route) Samples(_ context.Context, in extension.SampleInput) []extension.
 		if len(s.Labels.Require) > 0 {
 			labels = []string{s.Labels.Require[0]}
 		}
+		if rc, err := ParseRoute(in.Route.Config.Data); err == nil && len(rc.Match.Labels) > 0 {
+			labels = append(labels, rc.Match.Labels[0])
+		}
 		issue := domain.CorrelationKey{Source: s.TrackerNS, ExternalID: IssueKey(1, "")}
 		out = append(out,
 			extension.RouteSample{ID: sampleID(all, s, "issue-opened"), Title: "A new issue is opened", Event: sampleIssue(s, labels)},

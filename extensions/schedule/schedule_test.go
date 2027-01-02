@@ -28,7 +28,9 @@ func TestJobValidate(t *testing.T) {
 		{sc.Job{Name: "j"}, ""}, // manual only
 		{sc.Job{Name: "j", Cron: "0 9 * *"}, "/cron: invalid_cron"},
 		{sc.Job{Name: "j", Cron: "0 9 * * *", TimeZone: "Mars/Olympus"}, "/time_zone: unknown_time_zone"},
-		{sc.Job{Name: "j", At: []string{"09:00"}, TimeZone: "Europe/London"}, "/time_zone: time_zone_without_cron"},
+		{sc.Job{Name: "j", At: []string{"09:00"}, TimeZone: "Europe/London"}, ""},
+		{sc.Job{Name: "j", At: []string{"09:00"}, TimeZone: "Mars/Olympus"}, "/time_zone: unknown_time_zone"},
+		{sc.Job{Name: "j", EveryMinutes: 5, TimeZone: "Europe/London"}, "/time_zone: time_zone_without_times"},
 		{sc.Job{Name: "j", At: []string{"09:00"}, Cron: "0 9 * * *"}, "/at: conflicting_fields"},
 		{sc.Job{Name: "j", At: []string{"09:00", "9am"}}, "/at/1: invalid_time"},
 		{sc.Job{Name: "j", At: []string{"09:00", "09:00"}}, "/at/1: duplicate_time"},
@@ -52,6 +54,8 @@ func TestJobValidate(t *testing.T) {
 		{sc.Job{Name: "j", On: &sc.Trigger{}}, "/on: missing_trigger"},
 		{sc.Job{Name: "j", On: &sc.Trigger{Webhook: true, Branches: []string{"main"}}}, "/on/events: filter_without_events"},
 		{sc.Job{Name: "Post reels"}, "/name: invalid_name"},
+		{sc.Job{Name: "j", Prompt: strings.Repeat("a", sc.MaxPrompt)}, ""},
+		{sc.Job{Name: "j", Prompt: strings.Repeat("a", sc.MaxPrompt+1)}, "/prompt: too_long"},
 		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"check_suite.completed"}, Conclusions: []string{"failure", "Timed_Out"}}}, ""},
 		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"check_suite.completed"}, Conclusions: []string{"failed"}}}, "/on/conclusions/0: unknown_conclusion: not a check conclusion; use success, failure"},
 		{sc.Job{Name: "j", On: &sc.Trigger{Webhook: true, Conclusions: []string{"failure"}}}, "filter_without_events"},
@@ -291,6 +295,17 @@ func TestRouteMatch(t *testing.T) {
 	}
 }
 
+// Two entries of a scope may share a namespace, and the jobs of each run.
+func TestRouteMatchEntriesSharingANamespace(t *testing.T) {
+	scope := scopeWith(demoEntry, `{"namespace":"schedule/demo","scope":"demo","jobs":[{"name":"second","every_minutes":5}]}`)
+	for job, want := range map[string]bool{"report": true, "second": true, "removed": false} {
+		d, err := sc.Route{}.Match(context.Background(), extension.RouteInput{Event: trigger(sc.TypeSlot, "schedule/demo", job), Scope: scope, Route: domain.Route{Name: "jobs", Handler: "schedule"}})
+		if err != nil || d.Match != want {
+			t.Errorf("%s: %+v %v", job, d, err)
+		}
+	}
+}
+
 // TestSelectTrigger is the one-pending-run contract (B09): a delivery while a
 // run goes, and a timer run that waits for the one going.
 func TestSelectTrigger(t *testing.T) {
@@ -402,6 +417,7 @@ func TestJobDescribe(t *testing.T) {
 		{sc.Job{EveryMinutes: 120}, "every 2 hours"},
 		{sc.Job{EveryMinutes: 1440}, "every day"},
 		{sc.Job{At: []string{"06:00", "18:00"}}, "daily at 06:00, 18:00 UTC"},
+		{sc.Job{At: []string{"06:00", "18:00"}, TimeZone: "Europe/London"}, "daily at 06:00, 18:00 (Europe/London)"},
 		{sc.Job{Cron: "0 9 * * 1-5", TimeZone: "Europe/London"}, "cron 0 9 * * 1-5 (Europe/London)"},
 		{sc.Job{EveryMinutes: 60, On: &sc.Trigger{Events: []string{"push"}, Branches: []string{"main"}, Paths: []string{"docs/**"}, Webhook: true}}, "every hour; on push to main changing docs/**; on its webhook"},
 		{sc.Job{On: &sc.Trigger{Events: []string{"check_suite.completed"}, Branches: []string{"main"}, Conclusions: []string{"failure", "timed_out"}}}, "on check_suite.completed to main ending failure or timed_out"},
