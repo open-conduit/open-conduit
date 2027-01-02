@@ -522,6 +522,7 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 		if _, ok := v.index[b.Scope]; b.Scope != "" && !ok {
 			v.fail(ptr("settings/budgets", i)+"/scope", "unknown_scope", "budget names a scope that is not defined; use a scope id")
 		}
+		v.settingBinding(ptr("settings/budgets", i), b.Binding, b.Scope, b.Scope == "" || b.IncludeChildren)
 	}
 	for i, f := range doc.Settings.StartFirst {
 		if _, ok := v.index[f.Scope]; f.Scope != "" && !ok {
@@ -543,6 +544,46 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 	s := v.snapshot()
 	reg.Policy.clamp(s)
 	return s, nil
+}
+
+// settingBinding refuses a setting at path that is for the turns of a binding
+// no scope it covers has: it would do nothing. It covers scope and, with below,
+// the scopes below it; every scope when that is "". A stored generation from
+// before the rule keeps working as it did.
+func (v *validator) settingBinding(path, binding, scope string, below bool) {
+	if binding == "" || v.mode.stored {
+		return
+	}
+	if _, ok := v.index[scope]; scope != "" && !ok {
+		return // unknown_scope says what is wrong
+	}
+	for id, e := range v.state {
+		if _, ok := e.bindings.byName[binding]; ok && (scope == "" || id == scope || below && v.within(id, scope)) {
+			return
+		}
+	}
+	where := "no scope has"
+	if scope != "" {
+		where = "scope " + scope + " doesn't have"
+		if below {
+			where = "neither scope " + scope + " nor one below it has"
+		}
+	}
+	v.fail(path+"/binding", "unknown_binding", where+" a binding of this name; use a binding's name")
+}
+
+// within reports whether scope id is below scope above.
+func (v *validator) within(id, above string) bool {
+	for seen := 0; id != "" && seen <= len(v.doc.Scopes); seen++ {
+		i, ok := v.index[id]
+		if !ok {
+			return false
+		}
+		if id = v.doc.Scopes[i].Parent; id == above {
+			return true
+		}
+	}
+	return false
 }
 
 // containEntries gives each ingress entry that names no scope in its config the

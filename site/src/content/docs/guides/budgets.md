@@ -31,10 +31,29 @@ Each budget says:
 | `period` | `day`, `week` (from Monday) or `month` (from the 1st), in UTC. Without it, the count never resets |
 | `max` | the limit. A turn doesn't start once the count has reached it |
 | `warn_at` | the fraction of `max` at which a warning fires (default `0.8`) |
-| `scope` | with `per: work`, `per: scope` or `per: person`, only Work in this scope counts towards this budget, and only that Work is held by it |
+| `scope` | with `per: work`, `per: scope` or `per: person`, only Work in this scope counts towards this budget, and only that Work is held by it. Work in the scopes below it doesn't |
+| `include_children` | with `scope`, `true` counts Work in every scope below it too. With `per: scope` that is one count for all of them together |
+| `binding` | only turns this [binding](../configuration/) runs count towards this budget, and only they are held by it |
 | `person` | with `per: person`, whose limit this is, in place of the one for each person |
 
 Apply the change as usual with `open-conduit config apply FILE --generation N` ([configuration](../configuration/)). A count starts when its budget is first configured; usage from before then isn't counted.
+
+## Limit one agent, or a whole part of the tree
+
+To stop a reviewer without stopping the agent that writes the code, name its binding. To share one limit between a scope and everything below it, add `include_children`:
+
+```json
+{
+  "settings": {
+    "budgets": [
+      { "unit": "usd", "per": "all", "period": "day", "max": 10, "binding": "reviewer" },
+      { "unit": "usd", "per": "scope", "period": "month", "max": 500, "scope": "acme", "include_children": true }
+    ]
+  }
+}
+```
+
+A binding is matched by its name, so a child scope's own `reviewer` counts too. Work that has used up a binding's budget is held when its next turn would run on that binding.
 
 ## Give each person a limit
 
@@ -51,7 +70,7 @@ A budget with `per: person` gives everyone who asks for Work the same limit, eac
 }
 ```
 
-Here octocat has $200 a month and everyone else has $50. A budget that names a person replaces the one for each person with the same `unit`, `period` and `scope`. On its own, it limits that person and nobody else. With `scope`, a person's use in that scope is a count of its own.
+Here octocat has $200 a month and everyone else has $50. A budget that names a person replaces the one for each person with the same `unit`, `period`, `scope` and `binding`. On its own, it limits that person and nobody else. With `scope`, a person's use in that scope is a count of its own.
 
 One person reaching their limit holds only the Work they asked for. With no `per: person` budget, nobody has a limit of their own.
 
@@ -125,7 +144,7 @@ To limit those turns, add a budget in `tokens` or `turns` for the same Work.
 
 `open-conduit spend` shows the tokens and cost of your agents' turns by model, then for each of the last 30 days. `--months 12` shows months instead, and `--json` gives a row for each day, scope, binding and model. The web view's **Spend** page shows the same. Days are in UTC.
 
-Both also show each budget as it stands now: how much of it is used, what part of the limit that is and when it resets. A budget on each Work, scope or person shows the ones that have used the most. You see only the scopes you may read, and what a `per: all` budget, or a `per: person` one with no `scope`, has used only if you may read every scope.
+Both also show each budget as it stands now: how much of it is used, what part of the limit that is and when it resets. A budget on each Work, scope or person shows the ones that have used the most. You see only the scopes you may read, and what a `per: all` budget, or a `per: person` one with no `scope`, has used only if you may read every scope. What one with `include_children` has used is shown if you may read every scope it counts.
 
 To see what one person has used of each limit they have, run `open-conduit spend --person github:octocat`, or choose their name on the Spend page.
 

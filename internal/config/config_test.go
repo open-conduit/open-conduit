@@ -1465,18 +1465,24 @@ func TestBudgets(t *testing.T) {
 		map[string]any{"unit": "usd", "per": "person", "period": "month", "max": 10},
 		map[string]any{"unit": "usd", "per": "person", "period": "month", "max": 5, "person": "github:Octocat"},
 		map[string]any{"unit": "usd", "per": "person", "period": "month", "max": 2, "scope": "child"},
+		map[string]any{"unit": "usd", "per": "scope", "period": "day", "max": 3, "scope": "child", "binding": "run"},
+		map[string]any{"unit": "usd", "per": "scope", "period": "day", "max": 30, "scope": "parent", "include_children": true},
 	}
 	snap, err := Validate(encode(t, m), registry())
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []Budget{{Unit: "attempts", Per: "work", Max: 20, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "scope", Period: "day", Scope: "child", Max: 12.5, WarnAt: 0.9}, {Unit: "usd", Per: "all", Period: "month", Max: 50, WarnAt: DefaultBudgetWarnAt},
-		{Unit: "usd", Per: "person", Period: "month", Max: 10, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Person: "github:Octocat", Max: 5, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Scope: "child", Max: 2, WarnAt: DefaultBudgetWarnAt}}
+		{Unit: "usd", Per: "person", Period: "month", Max: 10, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Person: "github:Octocat", Max: 5, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "person", Period: "month", Scope: "child", Max: 2, WarnAt: DefaultBudgetWarnAt},
+		{Unit: "usd", Per: "scope", Period: "day", Scope: "child", Binding: "run", Max: 3, WarnAt: DefaultBudgetWarnAt}, {Unit: "usd", Per: "scope", Period: "day", Scope: "parent", IncludeChildren: true, Max: 30, WarnAt: DefaultBudgetWarnAt}}
 	if !slices.Equal(snap.Settings.Budgets, want) {
 		t.Fatalf("budgets %+v", snap.Settings.Budgets)
 	}
 	if !strings.Contains(string(snap.Normalized), `"budgets"`) || !strings.Contains(string(snap.Normalized), `"person":"github:Octocat"`) {
 		t.Fatalf("budgets not normalized: %s", snap.Normalized)
+	}
+	if again, err := Parse(snap.Normalized); err != nil || !slices.Equal(again.Settings.Budgets, want) {
+		t.Fatalf("normalized budgets %+v, %v", again, err)
 	}
 	plain, err := Validate(example(t, "inheritance"), registry())
 	if err != nil {
@@ -1486,15 +1492,17 @@ func TestBudgets(t *testing.T) {
 		t.Fatal("a config without budgets normalized them, changing its hash")
 	}
 	for name, b := range map[string]map[string]any{
-		"zero max":      {"unit": "usd", "per": "work", "max": 0},
-		"reserved per":  {"unit": "usd", "per": "team", "max": 1},
-		"other period":  {"unit": "usd", "per": "work", "period": "year", "max": 1},
-		"bad unit":      {"unit": "US Dollars", "per": "work", "max": 1},
-		"warn too high": {"unit": "usd", "per": "work", "max": 1, "warn_at": 1},
-		"unknown scope": {"unit": "usd", "per": "scope", "max": 1, "scope": "nowhere"},
-		"scope on all":  {"unit": "usd", "per": "all", "max": 1, "scope": "child"},
-		"bare person":   {"unit": "usd", "per": "person", "max": 1, "person": "octocat"},
-		"person on all": {"unit": "usd", "per": "all", "max": 1, "person": "github:octocat"},
+		"zero max":                {"unit": "usd", "per": "work", "max": 0},
+		"reserved per":            {"unit": "usd", "per": "team", "max": 1},
+		"other period":            {"unit": "usd", "per": "work", "period": "year", "max": 1},
+		"bad unit":                {"unit": "US Dollars", "per": "work", "max": 1},
+		"warn too high":           {"unit": "usd", "per": "work", "max": 1, "warn_at": 1},
+		"unknown scope":           {"unit": "usd", "per": "scope", "max": 1, "scope": "nowhere"},
+		"scope on all":            {"unit": "usd", "per": "all", "max": 1, "scope": "child"},
+		"bare person":             {"unit": "usd", "per": "person", "max": 1, "person": "octocat"},
+		"person on all":           {"unit": "usd", "per": "all", "max": 1, "person": "github:octocat"},
+		"children of every scope": {"unit": "usd", "per": "scope", "max": 1, "include_children": true},
+		"unknown binding":         {"unit": "usd", "per": "all", "max": 1, "binding": "coder"},
 	} {
 		bad := clone(t, m)
 		bad["settings"].(map[string]any)["budgets"] = []any{b}

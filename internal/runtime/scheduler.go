@@ -1907,7 +1907,7 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		if e = getJSON(tx, budgetPassNamespace, identity(string(id)), &budgetPass); e != nil && !errors.Is(e, storage.ErrNotFound) {
 			return e
 		}
-		if budgetHeld, e = admitBudgetInTx(tx, s.now(), s.options.Budgets, current, parked == ""); e != nil || budgetHeld {
+		if budgetHeld, e = admitBudgetInTx(tx, s.now(), s.options.Budgets, current, pinned.Name, parked == ""); e != nil || budgetHeld {
 			// Over budget: commit the hold, then refuse the start. A gate's
 			// pass stays for the start the budget's release lets through.
 			return e

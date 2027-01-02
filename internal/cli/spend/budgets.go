@@ -63,6 +63,9 @@ func Budgets(in []client.UsageBudget, scope func(id string) string) []Budget {
 			}
 		}
 		whose := map[string]string{"work": "each open Work", "scope": "each scope", "person": "each person"}
+		if b.Per == "scope" && b.IncludeChildren {
+			whose[b.Per] = scope(b.ScopeID)
+		}
 		switch {
 		case b.Withheld:
 			w.Rows = []BudgetRow{{For: cmp.Or(b.Person, whose[b.Per], "every scope"), Used: "not shown", Share: "–", Unpriced: "–"}}
@@ -81,21 +84,29 @@ func limitOf(b client.UsageBudget, scope func(id string) string) string {
 	if b.Unit != "usd" {
 		s += " " + b.Unit
 	}
+	in := ""
+	if b.ScopeID != "" {
+		if in = " in " + scope(b.ScopeID); b.IncludeChildren {
+			in += " and the scopes below it"
+		}
+	}
 	switch b.Per {
 	case "work":
-		s += " per Work"
-		if b.ScopeID != "" {
-			s += " in " + scope(b.ScopeID)
-		}
+		s += " per Work" + in
 	case "scope":
-		s += " per scope"
+		if b.IncludeChildren {
+			s += in
+		} else {
+			s += " per scope"
+		}
 	case "person":
 		if s += " per person"; b.Person != "" {
 			s = strings.TrimSuffix(s, "per person") + "for " + b.Person
 		}
-		if b.ScopeID != "" {
-			s += " in " + scope(b.ScopeID)
-		}
+		s += in
+	}
+	if b.Binding != "" {
+		s += " on " + b.Binding
 	}
 	if b.Period != "" {
 		s += " per " + b.Period

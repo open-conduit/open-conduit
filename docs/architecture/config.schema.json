@@ -255,6 +255,23 @@
               {
                 "if": {
                   "required": [
+                    "include_children"
+                  ],
+                  "properties": {
+                    "include_children": {
+                      "const": true
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "scope"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "required": [
                     "person"
                   ]
                 },
@@ -299,6 +316,17 @@
                 "default": 0.8
               },
               "scope": {
+                "description": "Only Work in this scope counts towards the budget and is held by it, not Work in the scopes below it (include_children).",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+              },
+              "include_children": {
+                "description": "With scope: count Work in every scope below it too. With per: scope that is one count for all of them together.",
+                "type": "boolean",
+                "default": false
+              },
+              "binding": {
+                "description": "Only the turns a binding of this name runs count towards the budget and are held by it, such as reviewer.",
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9_-]{0,62}$"
               },

@@ -263,11 +263,14 @@ const MaxStartFirst = 64
 // Budget is one usage limit: at most Max of Unit per Work, per scope, per person
 // who asks for Work or across every scope (Per), over the Work's life or each
 // UTC day, week or month (Period, "" for no window). Scope narrows it to Work in
-// that one scope. Person makes one per person the limit of that person, in place
+// that one scope, or with IncludeChildren in it and every scope below it, and
+// Binding to the turns a binding of that name runs. Person makes one per person the limit of that person, in place
 // of the one for each person. WarnAt is the fraction of Max at which a warning
 // event fires.
 type Budget struct {
 	Unit, Per, Period, Scope, Person string
+	Binding                          string
+	IncludeChildren                  bool
 	Max, WarnAt                      float64
 	// PinnedMax is the ceiling the daemon's policy sets on this ledger, in a
 	// Snapshot only; zero is none. Max may be lower, when the config's own
@@ -995,10 +998,10 @@ func (c *checker) budgets(n *node) []Budget {
 		c.fail(path, "invalid_value", fmt.Sprintf("at most %d budgets are allowed", MaxBudgets))
 	}
 	out := []Budget{}
-	seen := map[[5]string]bool{}
+	seen := map[Budget]bool{}
 	for i, item := range n.items {
 		p := ptr(path, i)
-		if !c.object(item, p, []string{"unit", "per", "max"}, "period", "warn_at", "scope", "person") {
+		if !c.object(item, p, []string{"unit", "per", "max"}, "period", "warn_at", "scope", "person", "binding", "include_children") {
 			continue
 		}
 		b := Budget{WarnAt: DefaultBudgetWarnAt}
@@ -1009,6 +1012,14 @@ func (c *checker) budgets(n *node) []Budget {
 		}
 		if v := item.field("scope"); v != nil {
 			b.Scope, _ = c.str(v, p+"/scope", idPattern)
+		}
+		if v := item.field("binding"); v != nil {
+			b.Binding, _ = c.str(v, p+"/binding", idPattern)
+		}
+		if v := item.field("include_children"); v != nil && c.typed(v, p+"/include_children", kBool, "boolean") {
+			if b.IncludeChildren = v.b; v.b && item.field("scope") == nil {
+				c.fail(p+"/include_children", "invalid_value", "include_children counts the scopes below the budget's scope too, so it goes with scope")
+			}
 		}
 		if v := item.field("person"); v != nil {
 			var ok bool
@@ -1036,14 +1047,22 @@ func (c *checker) budgets(n *node) []Budget {
 		if b.Per == "all" && b.Scope != "" {
 			c.fail(p+"/scope", "invalid_value", "a per: all budget counts every scope; use per: scope to limit one scope")
 		}
-		key := [5]string{b.Unit, b.Per, b.Period, b.Scope, strings.ToLower(b.Person)}
+		key := b.counted()
+		key.Person = strings.ToLower(b.Person)
 		if seen[key] {
-			c.fail(p, "duplicate_value", "another budget already limits this unit, per and period for the same scope and person; merge them")
+			c.fail(p, "duplicate_value", "another budget already limits this unit, per and period for the same scope, binding and person; merge them")
 		}
 		seen[key] = true
 		out = append(out, b)
 	}
 	return out
+}
+
+// counted is b with only what says which use it counts: not whose limit it is,
+// nor how much.
+func (b Budget) counted() Budget {
+	b.Person, b.Max, b.WarnAt, b.PinnedMax = "", 0, 0, 0
+	return b
 }
 
 // startFirst checks settings.start_first offline; that a named scope exists
@@ -1620,6 +1639,12 @@ func (d *Document) normalized(redact bool) any {
 			}
 			if b.Person != "" {
 				m["person"] = b.Person
+			}
+			if b.Binding != "" {
+				m["binding"] = b.Binding
+			}
+			if b.IncludeChildren {
+				m["include_children"] = true
 			}
 			list = append(list, m)
 		}

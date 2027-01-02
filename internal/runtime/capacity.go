@@ -216,7 +216,7 @@ func requeueInputsInTx(tx storage.Tx, work, execution domain.ID, claimed []domai
 // refundBudgetInTx gives back what a start took: one turn, one attempt for
 // a new attempt, from the ledgers of the moment it was charged, never below
 // zero, and the budget release's pass it used.
-func refundBudgetInTx(tx storage.Tx, charge *StartCharge, budgets []Budget, w domain.Work) error {
+func refundBudgetInTx(tx storage.Tx, charge *StartCharge, budgets []Budget, w domain.Work, binding string) error {
 	if charge == nil {
 		return nil
 	}
@@ -226,7 +226,10 @@ func refundBudgetInTx(tx storage.Tx, charge *StartCharge, budgets []Budget, w do
 		}
 	}
 	seen := map[string]bool{}
-	c := chargedFor(w)
+	c, err := chargedForInTx(tx, budgets, w, binding)
+	if err != nil {
+		return err
+	}
 	for _, b := range c.budgets(budgets) {
 		key := b.ledgerKey(c, charge.At)
 		if seen[key] {
@@ -271,7 +274,7 @@ func (s *Scheduler) returnClaimInTx(tx storage.Tx, now time.Time, x domain.Execu
 	if err != nil {
 		return w, err
 	}
-	if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w); err != nil {
+	if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w, state.Binding.Name); err != nil {
 		return w, err
 	}
 	if c := state.StartCharge; c != nil && c.LimitPass != "" {
