@@ -147,6 +147,8 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[prCommentInput]()},
 		{Name: OpPRReply, Summary: "Reply in the inline review thread a PR comment is in.",
 			Input: extension.InputSchema[prReplyInput]()},
+		{Name: OpCommentEdit, Summary: "Replace the text of a comment this Work posted on its own issue or PR, such as a report it keeps up to date.",
+			Input: extension.InputSchema[commentEditInput]()},
 		{Name: OpPRResolve, Summary: "Resolve the inline review thread a PR comment is in, once its point is addressed.",
 			Input: extension.InputSchema[prResolveInput]()},
 		{Name: OpPREdit, Summary: "Change the title, description or draft state of an open PR this Work opened, or whether its merge closes the issue; an edit keeps the closing line unless closes_issue is false.",
@@ -363,6 +365,9 @@ func (t *Tools) Registration() extension.Registration {
 			{Name: OpPREdit, Handler: code(t.prEdit)},
 			{Name: OpPRComment, Handler: pr(t.prComment)},
 			{Name: OpPRReply, Handler: pr(t.prReply)},
+			// Edit acts only on a comment this Work posted, on the issue
+			// or PR it is working (ownComment, worksOn).
+			{Name: OpCommentEdit, Handler: pr(t.commentEdit)},
 			{Name: OpPRResolve, Handler: pr(t.prResolve)},
 			{Name: OpPRReview, Handler: pr(t.prReview)},
 			{Name: OpChecks, Handler: pr(t.checks)},
@@ -715,9 +720,9 @@ func safeDecodeError(err error) string {
 // call never writes twice.
 func intentID(ctx context.Context, b *bound, op string, data json.RawMessage) string {
 	if id := extension.CallRequestID(ctx); id != "" {
-		return "call/" + string(b.a.ExecutionID) + "/" + id
+		return callPrefix + string(b.a.ExecutionID) + "/" + id
 	}
-	return "call/" + string(b.a.ExecutionID) + "/" + op + "/" + digest(string(data))[:24]
+	return callPrefix + string(b.a.ExecutionID) + "/" + op + "/" + digest(string(data))[:24]
 }
 
 func issueRef(s Settings, keyword string, number int) string {

@@ -1238,20 +1238,37 @@ func (c *Client) Comment(ctx context.Context, repo string, n int, body string) (
 	return out, err
 }
 
+// commentPath is the API path of a conversation comment, or of an inline
+// review comment (KindReviewComment).
+func commentPath(repo, kind string, id int64) string {
+	if kind == KindReviewComment {
+		return repoPath(repo, "/pulls/comments/%d", id)
+	}
+	return repoPath(repo, "/issues/comments/%d", id)
+}
+
+// CommentByID reads one comment of the given kind.
+func (c *Client) CommentByID(ctx context.Context, repo, kind string, id int64) (rawComment, error) {
+	var out rawComment
+	_, err := c.call(ctx, false, repo, http.MethodGet, commentPath(repo, kind, id), nil, &out)
+	return out, err
+}
+
+// EditComment replaces a comment's body as the writer. Callers keep the
+// marker the comment carries.
+func (c *Client) EditComment(ctx context.Context, repo, kind string, id int64, body string) error {
+	_, err := c.call(ctx, true, repo, http.MethodPatch, commentPath(repo, kind, id), map[string]string{"body": body}, nil)
+	return err
+}
+
 // React acknowledges a comment with a reaction. GitHub returns the existing
 // reaction for a repeat, so retries are idempotent and need no marker. Kinds:
 // issue/pull_request conversation comments and inline review comments.
 func (c *Client) React(ctx context.Context, repo, kind string, commentID int64, content string) error {
-	var path string
-	switch kind {
-	case KindIssue, KindPullRequest:
-		path = repoPath(repo, "/issues/comments/%d/reactions", commentID)
-	case KindReviewComment:
-		path = repoPath(repo, "/pulls/comments/%d/reactions", commentID)
-	default:
+	if kind == KindReview {
 		return nil // reviews have no reactions endpoint
 	}
-	_, err := c.call(ctx, true, repo, http.MethodPost, path, map[string]string{"content": content}, nil)
+	_, err := c.call(ctx, true, repo, http.MethodPost, commentPath(repo, kind, commentID)+"/reactions", map[string]string{"content": content}, nil)
 	return err
 }
 
