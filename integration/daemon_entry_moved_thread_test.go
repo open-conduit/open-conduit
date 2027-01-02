@@ -30,6 +30,10 @@ import (
 func TestDaemonMovedEntryTellsAThreadWaitingOnAPull(t *testing.T) {
 	gh := githubtest.New("octo/widgets", "tok")
 	defer gh.Close()
+	// The daemon runs on real time. By the fake's own clock, which starts well
+	// behind, a pull request opened now would have gone without checks for longer
+	// than no_checks_minutes, and a scan would wake its agent to say so.
+	gh.Advance(time.Since(gh.Now()))
 	slack := slacktest.New("T0TEAM", "xoxb-test")
 	defer slack.Close()
 	slack.AddAppToken("xapp-test")
@@ -126,6 +130,18 @@ os outcome completed --summary reported --request-id done >/dev/null
 	d.until("the thread's agent to wait on its pull request, and the job to finish", 60*time.Second, func() bool {
 		return work(sl.WorkKind).State == "waiting" && work(sc.WorkKind).State == "ready" && attached() == pulls && len(lines(filepath.Join(out, "job"))) == 1
 	})
+	// The scan at the start may come before the pull requests or after them, so
+	// scan again: what the entry reads of them before it moves is no news.
+	s, err := d.c.Scope(ctx, "support")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = d.c.ReconcileScope(ctx, "support", s.Revision, "before-the-move"); err != nil {
+		t.Fatal(err)
+	}
+	d.until("the pull requests to be read", 60*time.Second, func() bool {
+		return len(gateEvents(d.c, url.Values{"scope_id": {"support"}, "type": {"github.pull_request.open"}})) == pulls
+	})
 	d.settle()
 	conversation, report := work(sl.WorkKind), work(sc.WorkKind)
 
@@ -169,7 +185,7 @@ os outcome completed --summary reported --request-id done >/dev/null
 	d.start("")
 	slack.SetClock(time.Now().Add(-10 * time.Second))
 	slack.Reply("C0SUPPORT", thread, "UALICE", "Thanks, I'll watch it")
-	s, err := d.c.Scope(ctx, "support")
+	s, err = d.c.Scope(ctx, "support")
 	if err != nil {
 		t.Fatal(err)
 	}
